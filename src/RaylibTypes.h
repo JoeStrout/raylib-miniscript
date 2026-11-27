@@ -83,6 +83,13 @@ Value MusicToValue(Music music);
 // Extract a Raylib Music from a MiniScript map
 Music ValueToMusic(Value value);
 
+// Music loaded from bytes (LoadMusicStreamFromMemory) decodes from them for as
+// long as it plays.  KeepMusicMemory takes ownership of a MemAlloc'd buffer for
+// a music's lifetime; ReleaseMusicMemory frees it, and must follow every
+// UnloadMusicStream (it does nothing for music loaded from a file).
+void KeepMusicMemory(const Music& music, unsigned char* bytes);
+void ReleaseMusicMemory(const Music& music);
+
 // Convert a Raylib Sound to a MiniScript map
 Value SoundToValue(Sound sound);
 

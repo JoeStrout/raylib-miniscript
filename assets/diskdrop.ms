@@ -1,8 +1,8 @@
 // diskdrop.ms
 // Demo and manual test for mounting user disks by drag and drop.
 //
-// Drop a folder on the left half of the window to mount it as /usr, or on the
-// right half for /usr2.  Nothing here ever sees a host path: file.droppedFiles
+// Drop a folder or a zip archive (such as a .minidisk) on the left half of the
+// window to mount it as /usr, or on the right half for /usr2.  Nothing here ever sees a host path: file.droppedFiles
 // reports base names only, and file.mountDropped names the file by index.
 //
 // Routing on *position* rather than a modifier key is not a style choice.  A
@@ -20,7 +20,7 @@ raylib.SetWindowTitle "Disk Drop Test"
 // disks are reachable.  Comment this out to compare with the unsandboxed case.
 file.enterSandbox
 
-status = "Drop a folder on the left for /usr, on the right for /usr2."
+status = "Drop a folder or zip on the left for /usr, on the right for /usr2."
 
 listDisks = function
 	lines = []
@@ -40,8 +40,8 @@ handleDrop = function(dropped)
 	else if dropped[0].isDirectory then
 		globals.status = "Could not mount " + dropped[0].name
 	else
-		// Until the zip backend lands (step 6), only folders are disks.
-		globals.status = dropped[0].name + " is not a folder"
+		// A file is a disk only if it is a zip archive, whatever its extension.
+		globals.status = dropped[0].name + " is not a folder or zip archive"
 	end if
 	file.clearDroppedFiles
 end function

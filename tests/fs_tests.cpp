@@ -14,12 +14,18 @@
 //
 
 #include "FileSystem.h"
+#include "loadfile.h"
+#include "external/miniz/miniz.h"
+#include "raylib.h"   // after MiniScript: raylib.h #defines PI
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <algorithm>
+#include <vector>
 
 using MiniScript::String;
 
@@ -60,8 +66,18 @@ static void writeFile(const std::string& path, const char* contents) {
 }
 
 static void buildScratch() {
-	char tmpl[] = "/tmp/fs_tests_XXXXXX";
-	scratch = mkdtemp(tmpl);
+	// $TMPDIR when set (a sandboxed shell may allow nothing else), /tmp if not.
+	const char* tmpdir = getenv("TMPDIR");
+	std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp");
+	if (tmpl[tmpl.size() - 1] != '/') tmpl += '/';
+	tmpl += "fs_tests_XXXXXX";
+	std::vector<char> buf(tmpl.begin(), tmpl.end());
+	buf.push_back('\0');
+	if (mkdtemp(buf.data()) == NULL) {
+		printf("FAIL could not create a scratch directory under %s\n", tmpl.c_str());
+		exit(1);
+	}
+	scratch = buf.data();
 
 	mkdir((scratch + "/usr").c_str(), 0755);
 	mkdir((scratch + "/usr/sub").c_str(), 0755);
@@ -445,6 +461,444 @@ static void testMoveAndCopy() {
 		"copy over an existing file allowed with overwrite");
 }
 
+//--------------------------------------------------------------------------------
+// Zip disks
+//--------------------------------------------------------------------------------
+
+static bool hasName(const std::vector<String>& names, const char* name) {
+	for (size_t i = 0; i < names.size(); i++) if (strcmp(names[i].c_str(), name) == 0) return true;
+	return false;
+}
+
+static std::vector<unsigned char> readHostBytes(const std::string& path) {
+	std::vector<unsigned char> out;
+	FILE* f = fopen(path.c_str(), "rb");
+	if (f == NULL) return out;
+	int c;
+	while ((c = fgetc(f)) != EOF) out.push_back((unsigned char)c);
+	fclose(f);
+	return out;
+}
+
+// An archive the way many zip tools write one: file entries only, with every
+// folder merely implied by the paths under it.  Also two entries no disk should
+// ever expose: one climbing out with "..", one using a backslash separator.
+// (miniz will not write an absolute name at all, so that case is covered only
+// by the resolver: a mount-relative path never starts with '/'.)
+static std::string buildImpliedArchive() {
+	std::string path = scratch + "/implied.zip";
+	mz_zip_archive z;
+	memset(&z, 0, sizeof(z));
+	bool ok = mz_zip_writer_init_file(&z, path.c_str(), 0) != 0;
+	const char* files[][2] = {
+		{"top.txt", "top"},
+		{"a/b/c.txt", "deep in an implied folder"},
+		{"a/d.txt", "d"},
+		{"../evil.txt", "climbed out"},
+		{"sub\\win.txt", "backslash"},
+	};
+	for (size_t i = 0; ok && i < sizeof(files) / sizeof(files[0]); i++) {
+		ok = mz_zip_writer_add_mem(&z, files[i][0], files[i][1], strlen(files[i][1]), MZ_DEFAULT_LEVEL) != 0;
+	}
+	ok = ok && mz_zip_writer_finalize_archive(&z);
+	mz_zip_writer_end(&z);
+	if (!ok) { printf("FAIL could not build %s\n", path.c_str()); failures++; }
+	return path;
+}
+
+// Does the archive on disk still contain an entry of exactly this name?
+static bool archiveHasEntry(const std::string& archive, const char* name) {
+	mz_zip_archive z;
+	memset(&z, 0, sizeof(z));
+	if (!mz_zip_reader_init_file(&z, archive.c_str(), 0)) return false;
+	bool found = mz_zip_reader_locate_file(&z, name, nullptr, 0) >= 0;
+	mz_zip_reader_end(&z);
+	return found;
+}
+
+static void testZipDisk() {
+	printf("\n-- zip disk --\n");
+	std::string archive = buildImpliedArchive();
+
+	ok(fs::ZipBackend::LooksLikeZip(String(archive.c_str())), "an archive is recognized by its signature");
+	ok(!fs::ZipBackend::LooksLikeZip(String((scratch + "/usr/hello.txt").c_str())), "a text file is not");
+	ok(fs::ZipBackend::Open(String((scratch + "/usr/hello.txt").c_str())) == nullptr, "opening a non-archive fails");
+
+	fs::ZipBackend* zb = fs::ZipBackend::Open(String(archive.c_str()));
+	ok(zb != nullptr, "open an archive as a writable disk");
+	if (zb == nullptr) return;
+	ok(zb->IsWritable(), "a disk opened from a file is writable");
+	String host;
+	ok(!zb->RealPath(String("top.txt"), host), "RealPath declines");
+	fs::Mount(String("zip"), zb);
+
+	// Implied folders.
+	std::vector<String> names;
+	ok(fs::ListDir(String("/zip"), names), "list the archive root");
+	ok(names.size() == 2 && hasName(names, "top.txt") && hasName(names, "a"),
+		"root lists exactly top.txt and the implied folder a");
+	fs::FileInfo info;
+	ok(fs::GetInfo(String("/zip/a"), info) && info.isDirectory, "implied folder a is a directory");
+	ok(fs::GetInfo(String("/zip/a/b"), info) && info.isDirectory, "nested implied folder a/b too");
+	names.clear();
+	ok(fs::ListDir(String("/zip/a"), names) && names.size() == 2 && hasName(names, "b") && hasName(names, "d.txt"),
+		"implied folder lists its contents");
+	ok(fs::GetInfo(String("/zip/a/d.txt"), info) && !info.isDirectory && info.size == 1, "file info has the size");
+	ok(fs::GetInfo(String("/zip"), info) && info.isDirectory, "the archive root is a directory");
+
+	String text;
+	ok(fs::ReadText(String("/zip/a/b/c.txt"), text), "read a file in an implied folder");
+	eq(text, "deep in an implied folder", "its contents");
+
+	// Unclean entry names are unreachable, and HostPath has nothing to give.
+	ok(!fs::Exists(String("/zip/../evil.txt")), "a .. entry is unreachable");
+	ok(!fs::Exists(String("/zip/sub")), "a backslash entry implies no folder");
+	names.clear();
+	ok(fs::ListDir(String("/zip"), names) && !hasName(names, "sub\\win.txt"), "nor appears as a file");
+	ok(!fs::HostPath(String("/zip/top.txt"), host), "HostPath declines for a zip disk");
+
+	// Writes save the archive.
+	ok(fs::WriteText(String("/zip/a/new.txt"), String("fresh")).empty(), "write a new file");
+	ok(fs::ReadText(String("/zip/a/new.txt"), text), "read it back");
+	eq(text, "fresh", "contents of the new file");
+	ok(fs::WriteText(String("/zip/a/new.txt"), String("replaced")).empty(), "overwrite it");
+	ok(fs::ReadText(String("/zip/a/new.txt"), text) && strcmp(text.c_str(), "replaced") == 0, "overwrite took");
+	ok(!fs::WriteText(String("/zip/nope/x.txt"), String("x")).empty(), "write into a missing folder refused");
+	ok(!fs::WriteText(String("/zip/a"), String("x")).empty(), "write over a folder refused");
+	ok(fs::MakeDir(String("/zip/empty")).empty(), "makedir");
+	ok(!fs::MakeDir(String("/zip/empty")).empty(), "makedir of an existing folder refused");
+	ok(!fs::MakeDir(String("/zip/x/y")).empty(), "makedir under a missing folder refused");
+
+	// Everything above was saved: a fresh open sees it.
+	{
+		fs::ZipBackend* again = fs::ZipBackend::Open(String(archive.c_str()));
+		ok(again != nullptr, "reopen the archive");
+		if (again != nullptr) {
+			String t;
+			ok(again->ReadText(String("a/new.txt"), t) && strcmp(t.c_str(), "replaced") == 0, "the write persisted");
+			fs::FileInfo fi;
+			ok(again->GetFileInfo(String("empty"), fi) && fi.isDirectory, "the new folder persisted");
+			delete again;
+		}
+	}
+	ok(archiveHasEntry(archive, "../evil.txt") && archiveHasEntry(archive, "sub\\win.txt"),
+		"unreachable entries survive a save");
+	ok(archiveHasEntry(archive, "a/") && archiveHasEntry(archive, "a/b/"),
+		"implied folders get real entries once the archive is saved");
+
+	// Rename, including a folder and everything in it.
+	ok(fs::MoveOrCopy(String("/zip/top.txt"), String("/zip/renamed.txt"), true, false).empty(), "rename a file");
+	ok(!fs::Exists(String("/zip/top.txt")) && fs::Exists(String("/zip/renamed.txt")), "the file moved");
+	ok(fs::MoveOrCopy(String("/zip/a"), String("/zip/moved"), true, false).empty(), "rename a folder");
+	ok(!fs::Exists(String("/zip/a")), "the old folder is gone");
+	ok(fs::ReadText(String("/zip/moved/b/c.txt"), text), "its contents came along");
+	eq(text, "deep in an implied folder", "intact after the move");
+	ok(fs::MoveOrCopy(String("/zip/moved"), String("/zip/empty"), true, false).empty(),
+		"move a folder into another (destination is a folder)");
+	ok(fs::Exists(String("/zip/empty/moved/d.txt")), "it landed inside");
+	String err;
+	ok(!zb->Rename(String("empty"), String("empty/moved/inside"), err), "a folder cannot move into itself");
+
+	// Delete.
+	ok(!fs::Delete(String("/zip/empty/moved/b")).empty(), "deleting a non-empty folder refused");
+	ok(fs::Delete(String("/zip/empty/moved/b/c.txt")).empty(), "delete the last file in a folder");
+	ok(fs::GetInfo(String("/zip/empty/moved/b"), info) && info.isDirectory, "the folder itself remains");
+	ok(fs::Delete(String("/zip/empty/moved/b")).empty(), "now it is empty, and deletes");
+	ok(!fs::Exists(String("/zip/empty/moved/b")), "and is gone");
+	ok(!fs::Delete(String("/zip/nothing")).empty(), "delete of a missing file refused");
+
+	// Across mounts, and through a file handle.
+	ok(fs::MoveOrCopy(String("/usr/hello.txt"), String("/zip/hello.txt"), false, false).empty(),
+		"copy from a folder disk to a zip disk");
+	ok(fs::ReadText(String("/zip/hello.txt"), text), "read the copy");
+	eq(text, "hello\nworld\n", "bytes intact");
+	{
+		fs::Resolved r;
+		ok(fs::Resolve(String("/zip/handle.txt"), r), "resolve a new file");
+		fs::OpenFile f(r, String("w"));
+		ok(f.error.empty(), "open for writing on a zip disk");
+		f.Write(String("via a handle\n"));
+		f.Close();
+	}
+	ok(fs::ReadText(String("/zip/handle.txt"), text) && strcmp(text.c_str(), "via a handle\n") == 0,
+		"a handle's writes land on close");
+
+	// A save that cannot complete leaves the archive exactly as it was.  The
+	// temporary file is written beside the archive; a folder in its place makes
+	// that impossible.
+	std::vector<unsigned char> before = readHostBytes(archive);
+	std::string blocker = archive + ".saving";
+	mkdir(blocker.c_str(), 0755);
+	ok(!fs::WriteText(String("/zip/blocked.txt"), String("x")).empty(), "a save that cannot write fails");
+	ok(readHostBytes(archive) == before, "the archive on disk is untouched");
+	ok(!fs::Exists(String("/zip/blocked.txt")), "and the disk does not claim the file");
+	ok(fs::ReadText(String("/zip/hello.txt"), text), "the disk still reads");
+	rmdir(blocker.c_str());
+	ok(fs::WriteText(String("/zip/blocked.txt"), String("x")).empty(), "and writes again once it can");
+
+	fs::Unmount(String("zip"));
+}
+
+static void testZipFromOtherTool() {
+	printf("\n-- zip disk built by another tool --\n");
+	// Info-ZIP's `zip -D` writes no folder entries, the case implied-folder
+	// synthesis exists for.  Skipped where there is no zip command.
+	std::string src = scratch + "/ziptool";
+	std::string archive = scratch + "/ziptool.zip";
+	mkdir(src.c_str(), 0755);
+	mkdir((src + "/lib").c_str(), 0755);
+	writeFile(src + "/lib/util.ms", "// util");
+	std::string cmd = "cd '" + src + "' && zip -q -r -D '" + archive + "' . >/dev/null 2>&1";
+	if (system(cmd.c_str()) != 0) {
+		printf("skip no zip command available\n");
+		return;
+	}
+	ok(!archiveHasEntry(archive, "lib/"), "the archive really has no folder entry");
+	fs::ZipBackend* zb = fs::ZipBackend::Open(String(archive.c_str()));
+	ok(zb != nullptr, "open it");
+	if (zb == nullptr) return;
+	fs::Mount(String("tool"), zb);
+	std::vector<String> names;
+	ok(fs::ListDir(String("/tool"), names) && names.size() == 1 && hasName(names, "lib"), "the root lists the folder");
+	String text;
+	ok(fs::ReadText(String("/tool/lib/util.ms"), text) && strcmp(text.c_str(), "// util") == 0, "read through it");
+	fs::Unmount(String("tool"));
+}
+
+static void testReadOnlyZipFromBytes() {
+	printf("\n-- read-only zip from memory --\n");
+	std::vector<unsigned char> bytes = readHostBytes(scratch + "/implied.zip");
+	ok(!bytes.empty(), "have archive bytes");
+	ok(fs::ZipBackend::FromBytes(nullptr, 0) == nullptr, "no bytes, no disk");
+	const unsigned char junk[] = "not a zip at all";
+	ok(fs::ZipBackend::FromBytes(junk, sizeof(junk)) == nullptr, "junk bytes, no disk");
+
+	fs::ZipBackend* zb = fs::ZipBackend::FromBytes(bytes.data(), (long)bytes.size());
+	ok(zb != nullptr, "open from bytes");
+	if (zb == nullptr) return;
+	ok(!zb->IsWritable(), "a disk from bytes is read-only");
+	ok(zb->SourcePath().empty(), "and has no host source path");
+	// The backend keeps its own copy; the caller's buffer may go away.
+	std::fill(bytes.begin(), bytes.end(), 0);
+	fs::Mount(String("mem"), zb);
+
+	String text;
+	ok(fs::ReadText(String("/mem/hello.txt"), text), "read from it");
+	eq(text, "hello\nworld\n", "contents");
+	ok(!fs::WriteText(String("/mem/x.txt"), String("x")).empty(), "write refused");
+	ok(!fs::MakeDir(String("/mem/newdir")).empty(), "makedir refused");
+	ok(!fs::Delete(String("/mem/hello.txt")).empty(), "delete refused");
+	ok(!fs::MoveOrCopy(String("/mem/hello.txt"), String("/mem/y.txt"), true, false).empty(), "rename refused");
+	ok(!fs::MoveOrCopy(String("/usr/hello.txt"), String("/mem/z.txt"), false, false).empty(), "copy onto it refused");
+	String host;
+	ok(!fs::HostPathForWrite(String("/mem/hello.txt"), host), "HostPathForWrite refused");
+	ok(fs::Exists(String("/mem/hello.txt")), "and nothing was harmed");
+
+	fs::Unmount(String("mem"));
+}
+
+//--------------------------------------------------------------------------------
+// raylib loaders over a disk with no real files (loadfile.cpp, fs::LoaderPath)
+//--------------------------------------------------------------------------------
+
+// A tiny 16-bit mono WAV, built by hand so the test needs no audio device.
+static std::vector<unsigned char> tinyWav() {
+	const int samples = 8;
+	std::vector<unsigned char> w;
+	auto put32 = [&](unsigned v) { for (int i = 0; i < 4; i++) w.push_back((unsigned char)(v >> (8 * i))); };
+	auto put16 = [&](unsigned v) { w.push_back((unsigned char)v); w.push_back((unsigned char)(v >> 8)); };
+	auto tag = [&](const char* t) { w.insert(w.end(), t, t + 4); };
+	tag("RIFF"); put32(36 + samples * 2); tag("WAVE");
+	tag("fmt "); put32(16); put16(1); put16(1); put32(22050); put32(44100); put16(2); put16(16);
+	tag("data"); put32(samples * 2);
+	for (int i = 0; i < samples; i++) put16((unsigned)(i * 1000));
+	return w;
+}
+
+static std::string buildLoaderArchive() {
+	std::string path = scratch + "/loaders.zip";
+	Image img = GenImageColor(3, 2, RED);
+	int pngSize = 0;
+	unsigned char* png = ExportImageToMemory(img, ".png", &pngSize);
+	UnloadImage(img);
+	std::vector<unsigned char> wav = tinyWav();
+
+	mz_zip_archive z;
+	memset(&z, 0, sizeof(z));
+	bool good = png != nullptr && mz_zip_writer_init_file(&z, path.c_str(), 0) != 0;
+	const char* note = "a note";
+	good = good && mz_zip_writer_add_mem(&z, "note.txt", note, strlen(note), MZ_DEFAULT_LEVEL);
+	good = good && mz_zip_writer_add_mem(&z, "art/red.png", png, (size_t)pngSize, MZ_DEFAULT_LEVEL);
+	good = good && mz_zip_writer_add_mem(&z, "tone.wav", wav.data(), wav.size(), MZ_DEFAULT_LEVEL);
+	good = good && mz_zip_writer_finalize_archive(&z);
+	mz_zip_writer_end(&z);
+	if (png != nullptr) MemFree(png);
+	if (!good) { printf("FAIL could not build %s\n", path.c_str()); failures++; }
+	return path;
+}
+
+static int scriptHookCalls = 0;
+static unsigned char* countingDataHook(const char* fileName, int* dataSize) {
+	(void)fileName;
+	scriptHookCalls++;
+	*dataSize = 0;
+	return nullptr;
+}
+
+static bool fileExists(const std::string& path) {
+	struct stat st;
+	return stat(path.c_str(), &st) == 0;
+}
+
+static void testLoaderHooksBeforeLatch() {
+	printf("\n-- raylib loaders on a zip disk, before the latch --\n");
+	InstallLoadFileHooks();
+	fs::ZipBackend* zb = fs::ZipBackend::Open(String(buildLoaderArchive().c_str()));
+	ok(zb != nullptr, "mount the loader archive");
+	if (zb == nullptr) return;
+	fs::Mount(String("zd"), zb);
+
+	String host;
+	ok(!fs::HostPath(String("/zd/note.txt"), host), "HostPath still declines a zip disk");
+	String marked;
+	ok(fs::LoaderPath(String("/zd/note.txt"), marked), "LoaderPath accepts it");
+	ok(fs::IsMarkedPath(marked.c_str()), "with a marked path");
+	ok(marked.c_str()[0] == '/', "that raylib takes for absolute");
+	String real;
+	ok(fs::LoaderPath(String("/usr/hello.txt"), real) && !fs::IsMarkedPath(real.c_str()), "a real disk still gets its real path");
+
+	char* text = LoadFileText(marked.c_str());
+	ok(text != nullptr && strcmp(text, "a note") == 0, "LoadFileText reads through fs");
+	if (text) UnloadFileText(text);
+	int size = 0;
+	unsigned char* data = LoadFileData(marked.c_str(), &size);
+	ok(data != nullptr && size == 6, "LoadFileData reads through fs");
+	if (data) UnloadFileData(data);
+
+	String target;
+	ok(fs::MarkedPathTarget("/\x01vfs/zd/art/../note.txt", target), "a loader-joined \"..\" is folded");
+	eq(target, "/zd/note.txt", "to the canonical path");
+	ok(!fs::MarkedPathTarget("/\x01vfs/zd/../../x", target), "but not above the root");
+	ok(!fs::MarkedPathTarget("/usr/hello.txt", target), "an unmarked path is not a target");
+
+	// A script's callback is chained behind the host's, not in place of it.
+	SetScriptLoadFileDataHook(countingDataHook);
+	scriptHookCalls = 0;
+	data = LoadFileData(marked.c_str(), &size);
+	ok(data != nullptr && scriptHookCalls == 0, "a marked path never reaches the script's callback");
+	if (data) UnloadFileData(data);
+	data = LoadFileData((scratch + "/usr/hello.txt").c_str(), &size);
+	ok(data == nullptr && scriptHookCalls == 1, "an unmarked one does");
+	SetScriptLoadFileDataHook(nullptr);
+	data = LoadFileData((scratch + "/usr/hello.txt").c_str(), &size);
+	ok(data != nullptr && size == 12, "removing it restores the default, not a dead loader");
+	if (data) UnloadFileData(data);
+	data = LoadFileData(marked.c_str(), &size);
+	ok(data != nullptr, "and marked paths still work");
+	if (data) UnloadFileData(data);
+}
+
+static void testLoaderHooksSandboxed() {
+	printf("\n-- raylib loaders on a zip disk, sandboxed --\n");
+	String marked;
+	ok(fs::LoaderPath(String("/zd/art/red.png"), marked), "LoaderPath for an image");
+	Image img = LoadImage(marked.c_str());
+	ok(img.data != nullptr && img.width == 3 && img.height == 2, "LoadImage from a zip disk");
+	UnloadImage(img);
+
+	ok(fs::LoaderPath(String("/zd/tone.wav"), marked), "LoaderPath for a sound");
+	Wave wave = LoadWave(marked.c_str());
+	ok(wave.data != nullptr && wave.frameCount == 8, "LoadWave from a zip disk");
+	UnloadWave(wave);
+
+	// What a loader that follows references does: join onto the marked path.
+	char* text = LoadFileText("/\x01vfs/zd/art/../note.txt");
+	ok(text != nullptr, "a reference joined onto a marked path resolves");
+	if (text) UnloadFileText(text);
+	text = LoadFileText("/\x01vfs/zd/../../outside/secret.txt");
+	ok(text == nullptr, "one that climbs out does not");
+	if (text) UnloadFileText(text);
+	text = LoadFileText("/\x01vfs/usr/sub/../hello.txt");
+	ok(text != nullptr, "a marked path may name a real disk too");
+	if (text) UnloadFileText(text);
+
+	// Unmarked paths: what a loader builds from a file's contents on a real
+	// disk.  Only those inside a mount are let through.
+	text = LoadFileText((scratch + "/usr/hello.txt").c_str());
+	ok(text != nullptr, "an unmarked path inside a mount loads");
+	if (text) UnloadFileText(text);
+	text = LoadFileText((scratch + "/usr/sub/../../outside/secret.txt").c_str());
+	ok(text == nullptr, "one that climbs out of the mount does not");
+	if (text) UnloadFileText(text);
+	text = LoadFileText((scratch + "/usr/escape/secret.txt").c_str());
+	ok(text == nullptr, "nor one through a symlink out of it");
+	if (text) UnloadFileText(text);
+	text = LoadFileText((scratch + "/boot.ms").c_str());
+	ok(text == nullptr, "nor the host files beside the disks");
+	if (text) UnloadFileText(text);
+	int size = 0;
+	unsigned char* data = LoadFileData("/etc/hosts", &size);
+	ok(data == nullptr, "nor anything else on the host");
+	if (data) UnloadFileData(data);
+
+	// A script callback installed before the latch would see real paths.
+	SetScriptLoadFileDataHook(countingDataHook);
+	scriptHookCalls = 0;
+	data = LoadFileData((scratch + "/usr/hello.txt").c_str(), &size);
+	ok(data != nullptr && scriptHookCalls == 0, "once sandboxed, the script's callback is bypassed");
+	if (data) UnloadFileData(data);
+	SetScriptLoadFileDataHook(nullptr);
+
+	// StagedFile: for raylib functions that must have a real file.
+	std::string stagedPath;
+	{
+		fs::StagedFile in;
+		ok(in.OpenForRead(MiniScript::Value(String("/zd/note.txt"))), "stage a zip file for reading");
+		stagedPath = in.Path();
+		ok(!fs::IsMarkedPath(in.Path()) && fileExists(stagedPath), "as a real temporary file");
+		ok(fs::GetFileName(String(in.Path())) == String("note.txt"), "keeping its name");
+		std::vector<unsigned char> b = readHostBytes(stagedPath);
+		ok(b.size() == 6 && memcmp(b.data(), "a note", 6) == 0, "with its contents");
+	}
+	ok(!fileExists(stagedPath), "removed when done");
+	{
+		fs::StagedFile out;
+		ok(out.OpenForWrite(MiniScript::Value(String("/zd/art/written.txt"))), "stage a zip file for writing");
+		stagedPath = out.Path();
+		writeFile(stagedPath, "written by raylib");
+		ok(out.Commit(true), "commit it");
+	}
+	ok(!fileExists(stagedPath), "staging removed after commit");
+	String readBack;
+	ok(fs::ReadText(String("/zd/art/written.txt"), readBack) && readBack == String("written by raylib"),
+		"the write landed on the zip disk");
+	{
+		fs::StagedFile out;
+		ok(out.OpenForWrite(MiniScript::Value(String("/zd/never.txt"))), "stage another");
+		writeFile(out.Path(), "nope");
+		ok(!out.Commit(false), "a failed writer commits nothing");
+	}
+	ok(!fs::Exists(String("/zd/never.txt")), "and nothing appears");
+	{
+		fs::StagedFile out;
+		ok(out.OpenForWrite(MiniScript::Value(String("/usr/direct.txt"))), "a real disk is not staged");
+		ok(strstr(out.Path(), "rlms-stage") == nullptr, "it gets the real path");
+		writeFile(out.Path(), "direct");
+		ok(out.Commit(true), "and commit is a no-op that reports success");
+	}
+	ok(fs::Exists(String("/usr/direct.txt")), "the direct write is there");
+	{
+		fs::StagedFile out;
+		ok(!out.OpenForWrite(MiniScript::Value(String("/sys/nope.txt"))), "a read-only disk refuses");
+	}
+	{
+		fs::StagedFile in;
+		ok(!in.OpenForRead(MiniScript::Value(String("/zd/missing.txt"))), "staging a missing file fails");
+	}
+
+	fs::Unmount(String("zd"));
+}
+
 static void testLatchIsOneWay() {
 	printf("\n-- the latch --\n");
 	ok(fs::IsSandboxed(), "still sandboxed");
@@ -454,10 +908,72 @@ static void testLatchIsOneWay() {
 
 //--------------------------------------------------------------------------------
 
+//--------------------------------------------------------------------------------
+// Host write hook (what the web build uses to save browser storage)
+//--------------------------------------------------------------------------------
+
+static int hostWrites = 0;
+static void countHostWrite() { hostWrites++; }
+
+static void testHostWriteHook() {
+	printf("\n-- host write hook\n");
+	fs::SetHostWriteHook(countHostWrite);
+
+	hostWrites = 0;
+	ok(fs::WriteText(String("/usr/hook.txt"), String("x")).empty(), "write a file");
+	ok(hostWrites == 1, "a file write is noted");
+	ok(fs::MakeDir(String("/usr/hookdir")).empty(), "make a directory");
+	ok(hostWrites == 2, "a new directory is noted");
+	ok(fs::MoveOrCopy(String("/usr/hook.txt"), String("/usr/hookdir/hook.txt"), true, false).empty(), "rename");
+	ok(hostWrites == 3, "a rename is noted");
+	ok(fs::Delete(String("/usr/hookdir/hook.txt")).empty() && fs::Delete(String("/usr/hookdir")).empty(), "delete both");
+	ok(hostWrites == 5, "each delete is noted");
+
+	hostWrites = 0;
+	ok(!fs::WriteText(String("/sys/nope.txt"), String("x")).empty(), "a read-only write fails");
+	String text;
+	ok(fs::ReadText(String("/usr/hello.txt"), text), "a read");
+	ok(hostWrites == 0, "neither a failed write nor a read is noted");
+
+	// HostPathForWrite: the caller writes later, so the note waits for the flush.
+	String real;
+	ok(fs::HostPathForWrite(String("/usr/later.txt"), real), "a write path");
+	ok(hostWrites == 0, "handing out a write path notes nothing yet");
+	fs::FlushDeferredHostWrite();
+	ok(hostWrites == 1, "the flush notes it");
+	fs::FlushDeferredHostWrite();
+	ok(hostWrites == 1, "once");
+	ok(fs::HostPath(String("/usr/hello.txt"), real), "a read path");
+	fs::FlushDeferredHostWrite();
+	ok(hostWrites == 1, "a read path defers nothing");
+
+	// A zip disk notes the save of its archive.
+	std::string zpath = scratch + "/hook.zip";
+	static const unsigned char emptyZip[22] = { 'P', 'K', 5, 6 };
+	FILE* f = fopen(zpath.c_str(), "wb");
+	fwrite(emptyZip, 1, sizeof(emptyZip), f);
+	fclose(f);
+	fs::Backend* zip = fs::ZipBackend::Open(String(zpath.c_str()), true);
+	ok(zip != nullptr, "open an empty archive");
+	if (zip != nullptr) {
+		fs::Mount(String("hookzip"), zip);
+		hostWrites = 0;
+		ok(fs::WriteText(String("/hookzip/a.txt"), String("a")).empty(), "write into the archive");
+		ok(hostWrites == 1, "the archive save is noted");
+		fs::Unmount(String("hookzip"));
+	}
+
+	fs::SetHostWriteHook(nullptr);
+	hostWrites = 0;
+	ok(fs::WriteText(String("/usr/hook2.txt"), String("x")).empty() && hostWrites == 0, "no hook, no call");
+	fs::Delete(String("/usr/hook2.txt"));
+}
+
 int main() {
 	MiniScript::GCManager::Init();
 	MiniScript::value_init_constants();
 	MiniScript::ErrorTypes::Init();
+	SetTraceLogLevel(LOG_WARNING);
 
 	buildScratch();
 	printf("scratch: %s\n", scratch.c_str());
@@ -474,6 +990,7 @@ int main() {
 	writeFile(scratch + "/sys/bezel.png", "PNG");
 
 	testMountsWorkBeforeLatch();
+	testLoaderHooksBeforeLatch();
 
 	fs::EnterSandbox();
 
@@ -487,6 +1004,11 @@ int main() {
 	testOpenFilePersistence();
 	testUtf8Reads();
 	testMoveAndCopy();
+	testZipDisk();
+	testZipFromOtherTool();
+	testReadOnlyZipFromBytes();
+	testLoaderHooksSandboxed();
+	testHostWriteHook();
 	testLatchIsOneWay();
 
 	fs::CloseAllMounts();

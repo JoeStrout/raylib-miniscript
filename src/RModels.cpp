@@ -842,7 +842,7 @@ void AddRModelsMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		Model model = LoadModel(path.c_str());
 		if (!IsModelValid(model)) return IntrinsicResult::Null;
 		rcModel++;
@@ -1268,9 +1268,9 @@ void AddRModelsMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		Mesh mesh = ValueToMesh(context.GetArg(0));
-		String path;
-		if (!fs::HostPathForWrite(context.GetArg(1), path)) return IntrinsicResult::Zero;
-		return IntrinsicResult(ExportMesh(mesh, path.c_str()));
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(1))) return IntrinsicResult::Zero;
+		return IntrinsicResult(out.Commit(ExportMesh(mesh, out.Path())));
 	});
 	raylibModule.SetValue("ExportMesh", WithNote(i,
 		"Export mesh data to a file (e.g. .obj). Returns true on success"));
@@ -1280,9 +1280,9 @@ void AddRModelsMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		Mesh mesh = ValueToMesh(context.GetArg(0));
-		String path;
-		if (!fs::HostPathForWrite(context.GetArg(1), path)) return IntrinsicResult::Zero;
-		return IntrinsicResult(ExportMeshAsCode(mesh, path.c_str()));
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(1))) return IntrinsicResult::Zero;
+		return IntrinsicResult(out.Commit(ExportMeshAsCode(mesh, out.Path())));
 	});
 	raylibModule.SetValue("ExportMeshAsCode", WithNote(i,
 		"Export mesh as a C code file (.h) defining arrays of vertex attributes. Returns true on "
@@ -1463,10 +1463,12 @@ void AddRModelsMethods(ValueDict& raylibModule) {
 	i = Intrinsic::Create("");
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
-		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		// The .mtl parser opens the file itself (fopen), so a disk with no real
+		// file supplies a temporary copy.
+		fs::StagedFile in;
+		if (!in.OpenForRead(context.GetArg(0))) return IntrinsicResult::Null;
 		int count = 0;
-		Material* materials = LoadMaterials(path.c_str(), &count);
+		Material* materials = LoadMaterials(in.Path(), &count);
 		if (materials == nullptr || count <= 0) return IntrinsicResult::Null;
 
 		ValueList result;
@@ -1888,7 +1890,7 @@ void AddRModelsMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		int animCount = 0;
 		ModelAnimation* animations = LoadModelAnimations(path.c_str(), &animCount);
 		if (animations == nullptr || animCount <= 0) return IntrinsicResult::Null;

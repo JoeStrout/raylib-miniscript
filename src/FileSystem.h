@@ -24,6 +24,7 @@
 #include "miniscript.h"
 #include "RawData.h"
 #include <vector>
+#include <string>
 
 namespace fs {
 
@@ -136,6 +137,72 @@ private:
 	bool contained;   // false only for the unsandboxed passthrough backend
 
 	friend Backend* PassthroughBackend();
+};
+
+//--------------------------------------------------------------------------------
+// ZipBackend: a mount backed by a zip archive
+//--------------------------------------------------------------------------------
+
+// A whole disk in one zip file.  Two ways to get one:
+//
+//   Open      -- from an archive on the host, and writable.  Every mutation
+//                saves the archive immediately: a complete new archive goes to
+//                a temporary file beside the original, which is then renamed
+//                over it.  An interrupted or failed save therefore leaves the
+//                previous archive intact, and there is no unsaved state to lose.
+//                The cost is rewriting the archive on each write, which is fine
+//                for the small disks this is meant for.
+//
+//   FromBytes -- from an archive already in memory (downloaded, or decoded out
+//                of some other container), and read-only.
+//
+// Many zip tools omit entries for directories.  The folders such an archive
+// implies are synthesized in the in-memory index when it is opened, so listing
+// and stat work; the archive itself is not rewritten just for being mounted.
+//
+// Entry names that are not clean relative paths (absolute, containing "." or
+// ".." components, empty components, or backslashes) are not reachable through
+// this backend at all -- it never builds a host path from an entry name -- but
+// they are carried through a save unchanged, so mounting a disk never destroys
+// data in it.
+//
+// RealPath always declines: there is no host file behind an entry.
+class ZipBackend : public Backend {
+public:
+	// Returns null if the file cannot be read or is not a zip archive.  The
+	// caller owns the result.
+	static ZipBackend* Open(const String& archivePath, bool writable = true);
+	static ZipBackend* FromBytes(const unsigned char* data, long length);
+
+	// Cheap sniff of a host file's first bytes for a zip signature.  This is
+	// how a disk file is recognized; the extension is not consulted.
+	static bool LooksLikeZip(const String& hostPath);
+
+	virtual ~ZipBackend();
+
+	virtual void Close() override;
+	virtual bool IsWritable() const override { return writable; }
+
+	virtual bool GetFileNames(const String& dirPath, std::vector<String>& outNames) override;
+	virtual bool GetFileInfo(const String& path, FileInfo& outInfo) override;
+	virtual BinaryData* ReadBinary(const String& path) override;
+	virtual bool WriteBinary(const String& path, const unsigned char* data, long length, String& outErr) override;
+	virtual bool MakeDir(const String& path, String& outErr) override;
+	virtual bool Delete(const String& path, String& outErr) override;
+	virtual bool Rename(const String& oldPath, const String& newPath, String& outErr) override;
+	virtual String SourcePath() const override { return archivePath; }
+
+	struct Impl;   // the miniz reader and the entry index; see FileSystem.cpp
+
+private:
+	ZipBackend() {}
+
+	struct Edit;
+	bool Save(const Edit& edit, String& outErr);
+
+	String archivePath;   // canonical host path; empty for FromBytes
+	bool writable = false;
+	Impl* impl = nullptr;
 };
 
 //--------------------------------------------------------------------------------
@@ -276,6 +343,87 @@ bool HostPathForWrite(const MiniScript::Value& path, String& outHostPath);
 bool HostPathForWrite(const char* path, String& outHostPath);
 
 //--------------------------------------------------------------------------------
+// Loader paths: raylib loaders over mounts with no real file
+//--------------------------------------------------------------------------------
+//
+// HostPath fails for a mount that has no real file to offer (a zip disk).  Most
+// raylib loaders can still read from one, because they read through
+// LoadFileData / LoadFileText, and the host installs callbacks for those
+// (loadfile.cpp).  LoaderPath is HostPath for exactly those call sites: it
+// hands back the real path when there is one, and otherwise a *marked* path --
+// a string no real path can begin with, carrying the virtual path -- which the
+// host callbacks recognize and read through this layer.
+//
+// Use it only where the raylib function reads the file through LoadFileData
+// or LoadFileText, and does nothing else with the path.  Anything that opens
+// the file itself (fopen, stat, rename, a streaming decoder) would see a path
+// that does not exist; those call sites use HostPath, plus VirtualOnly or
+// StagedFile for the no-real-file case.  HostPath stays real-only so that a
+// call site nobody audited fails closed.
+//
+// A marked path is a host-side token.  Like a real path, it must never be
+// handed back to script.
+bool LoaderPath(const String& path, String& outPath);
+bool LoaderPath(const MiniScript::Value& path, String& outPath);
+bool LoaderPath(const char* path, String& outPath);
+
+// Is this a marked path from LoaderPath (or one a loader built from one)?
+bool IsMarkedPath(const char* hostPath);
+
+// The canonical virtual path a marked path names, with any "." and ".." that a
+// loader's own path joining introduced folded away.  False if it is not a
+// marked path, or folds above the root.
+bool MarkedPathTarget(const char* hostPath, String& outVirtualPath);
+
+// True if path resolves, but to a mount with no real file to offer -- so the
+// caller must do the operation through this layer rather than through raylib.
+// With forWrite, the mount must also be writable.
+bool VirtualOnly(const String& path, Resolved& out, bool forWrite = false);
+
+// Is this real host path inside some mounted real directory?  The host's
+// LoadFileData / LoadFileText callbacks ask this, once sandboxed, about every
+// unmarked path raylib tries to read.  Loaders that follow references (glTF
+// buffers and images, BMFont pages, OBJ textures) build those paths themselves
+// from file contents, after the resolver has finished with the path it was
+// given -- so without this, a model on a user disk could name a file anywhere
+// on the host.
+bool IsContainedHostPath(const char* hostPath);
+
+// A real file for a raylib function that must have one -- one that opens the
+// file itself, so a marked path will not do.  For a mount with a real file it
+// is simply that file.  For one without, it is a private temporary copy:
+// OpenForRead fills it from the mount; OpenForWrite hands out an empty one
+// and Commit copies whatever raylib wrote back into the mount.  The copy
+// keeps the destination's file name, since raylib chooses formats (and the
+// *AsCode exporters, C identifiers) from it.  The temporary is removed when
+// this goes out of scope.
+class StagedFile {
+public:
+	StagedFile() {}
+	~StagedFile();
+
+	bool OpenForRead(const MiniScript::Value& path);
+	bool OpenForWrite(const MiniScript::Value& path);   // checks IsWritable
+
+	// The real path to hand raylib.  Host-only, like any real path.
+	const char* Path() const { return path.c_str(); }
+
+	// After a write: pass whether raylib reported success; returns whether
+	// the file is now in place.  A no-op for a real file.
+	bool Commit(bool writerSucceeded);
+
+private:
+	StagedFile(const StagedFile&);
+	StagedFile& operator=(const StagedFile&);
+	bool Stage(const String& virtualPath);
+
+	String path;
+	String commitTo;          // virtual destination, when staged for write
+	std::string stagedDir;
+	std::string stagedFile;
+};
+
+//--------------------------------------------------------------------------------
 // OpenFile: a file opened for reading and/or writing
 //--------------------------------------------------------------------------------
 
@@ -322,6 +470,29 @@ private:
 	bool writable = false;
 	bool needSave = false;
 };
+
+//--------------------------------------------------------------------------------
+// Host write notification
+//--------------------------------------------------------------------------------
+
+// Some host file systems need to be told when they have changed.  The web
+// build's persistent storage is the case this exists for: emscripten's IDBFS
+// is an in-memory file system that reaches IndexedDB only when asked to sync.
+// The hook is called after every successful change a backend makes to the host
+// file system -- a file written, a directory made, an entry deleted or renamed,
+// a zip archive saved -- and is null (nothing to do) by default.
+void SetHostWriteHook(void (*hook)());
+
+// Called by the backends after a host change.  Exposed for the few host
+// changes made outside any backend (creating an app data folder, say).
+void NoteHostWrite();
+
+// HostPathForWrite hands a real path to a caller who writes to it *afterwards*,
+// so the write cannot be noted at the moment it happens.  Instead the hook is
+// deferred: HostPathForWrite marks it pending, and the host's main loop calls
+// FlushDeferredHostWrite once per tick, after the script's slice, by which time
+// the write is done.
+void FlushDeferredHostWrite();
 
 //--------------------------------------------------------------------------------
 // Diagnostics

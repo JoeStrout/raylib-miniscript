@@ -9,27 +9,36 @@
 //
 //  Three ways a user disk gets mounted, and the rule they all obey:
 //
-//    1. At boot, from preferences or a command-line argument.  Host decisions,
-//       made before any script runs.
+//    1. At boot, from preferences, a command-line argument, or a disk image
+//       the host ships in its payload.  Host decisions, made before any script
+//       runs.
 //    2. By drag and drop.  A drop *is* the user naming a target, exactly as a
 //       file picker would be, so script may mount a dropped file -- by index,
 //       never by path.  Script sees base names only.
 //    3. By script, into this application's own data directory, naming a
-//       subfolder within it but never the root.  A Soda game storing save data
-//       is the case this exists for.
+//       subfolder within it but never the root.  A game storing save data is
+//       the case this exists for.
 //
 //  In none of them does script supply a host path.  That is the guarantee in
 //  notes/SANDBOXING.md ("script may request a mount but never names the
 //  target"), and it is why there is no MountHostPath in the script-facing API
 //  below even though the host uses one.
 //
-//  Desktop only.
+//  On web the same three routes exist, with what the browser allows:
+//
+//    - There are no preferences (HostPaths.h: nothing a web user mounts
+//      outlives the page) and no command line.
+//    - A dropped file is a copy emscripten made in its in-memory file system.
+//      A dropped zip archive mounts read-only, since writes to that copy would
+//      vanish on reload without the user ever being told; a dropped folder
+//      arrives as nothing mountable.
+//    - The application data directory is browser storage (IndexedDB), so
+//      mountAppData -- and the default disk, which lives there too -- is how
+//      a web application gets a disk that persists.
 //
 
 #ifndef USERDISKS_H
 #define USERDISKS_H
-
-#ifndef PLATFORM_WEB
 
 #include "miniscript.h"
 #include <vector>
@@ -45,19 +54,32 @@ using MiniScript::String;
 // Options a host application ships in its payload, read from
 // <payload dir>/hostopts.txt -- the same key=value format as the prefs file:
 //
-//   appId=Mini Micro        names the app data directory and the prefs file
-//   defaultDisk=Mini Micro  folder to create under ~/Documents and mount as
-//                           /usr on first run; absent means "create nothing"
+//   appId=My Game           names the app data directory and the prefs file
+//                           (on web, the browser storage)
+//   defaultDisk=My Game     folder to create under ~/Documents (on web, in the
+//                           app data directory) and mount as /usr when nothing
+//                           else is; absent means "create nothing"
+//   usrImage=disk.zip       a zip archive, relative to the payload directory,
+//   usr2Image=more.zip      to mount read-only as /usr or /usr2 when nothing
+//                           else is.  On web it may sit beside the file
+//                           package rather than in it, and is then fetched.
 //
 // It is part of the app payload, chosen by whoever built the application, and
-// is read once at boot, long before any script runs.  Stock raylib-miniscript
-// and Soda ship no such file, get no appId, and create no disk.
+// is read once at boot, long before any script runs.  An application that
+// ships no such file gets no appId and creates no disk.
 void LoadHostOptions(const String& payloadDir);
 
-// Mount /usr and /usr2 as boot decided: a -usr / -usr2 argument if given,
-// otherwise what preferences remember, otherwise (for /usr only) the default
-// disk if the host asked for one.  Call after LoadHostOptions and after the
-// payload mounts, and before the boot script runs.
+// Mount /usr and /usr2 as boot decided.  For each, the first of these that
+// mounts wins:
+//
+//   /usr    -usr argument, preferences, usrImage, defaultDisk
+//   /usr2   -usr2 argument, preferences, usr2Image
+//
+// A shipped image therefore behaves like a default disk: what the user picks
+// replaces it, and unmounting that brings it back next run.  Call after
+// LoadHostOptions and after the payload mounts, and before the boot script
+// runs.  On web this may wait (through ASYNCIFY) for an image to be fetched or
+// for browser storage to load.
 //
 // Command-line arguments are deliberately *not* written to preferences: they
 // are a testing and scripting affordance, not a change to what the user chose.
@@ -87,7 +109,7 @@ void SetArgs(const Args& args);
 // nothing script can reach -- may replace or unmount them.
 bool IsUserMountName(const String& name);
 
-// Mount a host directory (later: or .minidisk archive) as /usr or /usr2.
+// Mount a host directory or zip archive as /usr or /usr2.
 // Host-only: this is the one function that takes a host path, and it is never
 // exposed to script in any form.  `remember` writes the choice to preferences,
 // which is right for a user action (a drop, a picker) and wrong for a boot-time
@@ -112,8 +134,7 @@ bool UnmountUserDisk(const String& mountName);
 // raylib hands us dropped paths only *after* the drop completes -- GLFW has no
 // drag-enter or drag-over event on any platform, and accepts every drop
 // unconditionally -- so there is no way to refuse a file mid-drag.  A file that
-// turns out not to be mountable is reported afterwards instead, which is what
-// Mini Micro 1 does too.
+// turns out not to be mountable is reported afterwards instead.
 struct DroppedFile {
 	String name;            // base name only; the host path stays in here
 	bool isDirectory = false;
@@ -149,7 +170,5 @@ bool MountDropped(int index, const String& mountName);
 void ClearDroppedFiles();
 
 } // namespace userdisks
-
-#endif // !PLATFORM_WEB
 
 #endif // USERDISKS_H

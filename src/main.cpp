@@ -14,17 +14,18 @@
 #include "Plugin.h"
 #include "FileSystem.h"
 #include "UserDisks.h"
+#include "HostPaths.h"
 #include "loadfile.h"
 #include "RaylibTypes.h"
 #include "Profiler.h"
 #include <stdio.h>
+#include <cstring>
 
 #ifdef PLATFORM_WEB
 #include <emscripten/emscripten.h>
 #include <emscripten/fetch.h>
 #else
 #include <cstdlib>
-#include <cstring>
 #endif
 
 using namespace MiniScript;
@@ -167,10 +168,10 @@ void loadScriptFromFile(const char *path) {
 // Mounting the app payload
 //--------------------------------------------------------------------------------
 
-#ifndef PLATFORM_WEB
-
 // The boot script's directory: the app payload, holding hw/, sys/, and the
-// optional hostopts.txt that names the application.
+// optional hostopts.txt that names the application.  On web that is "assets",
+// in the file package; with no package loaded there is no payload to mount,
+// though hostopts.txt and any disk image it names are still fetched.
 static String PayloadDir(const char* scriptPath) {
 	const char* lastSlash = strrchr(scriptPath, '/');
 #ifdef _WIN32
@@ -189,16 +190,14 @@ static void MountAppPayload(const char* scriptPath) {
 	// a host application should decide what it publishes, one folder at a time.
 	fs::Backend* hw = fs::RealDirBackend::Open(dir + "/hw", false);
 	if (hw != nullptr) {
-		// Hidden: file.children("/") must return exactly the disks the user
-		// knows about, so that Mini Micro 1 code enumerating the root sees what
-		// it expects.  /hw is undocumented, not secret -- script can read it,
-		// list it, and load from it.
+		// Hidden: file.children("/") returns exactly the disks the user knows
+		// about.  /hw is undocumented, not secret -- script can read it, list
+		// it, and load from it.
 		fs::Mount(String("hw"), hw, /*listed*/ false);
 	}
 
-	// /sys ships on its own release cycle (the minimicro-sysdisk repo), while
-	// /hw versions with the executable.  Keeping them separate avoids either
-	// putting host assets in minimicro-sysdisk or building a union mount.
+	// /sys may ship on its own release cycle, while /hw versions with the
+	// executable.  Keeping them separate avoids building a union mount.
 	fs::Backend* sys = fs::RealDirBackend::Open(dir + "/sys", false);
 	if (sys != nullptr) fs::Mount(String("sys"), sys);
 
@@ -206,7 +205,23 @@ static void MountAppPayload(const char* scriptPath) {
 	printf("Mounted%s%s\n", hw != nullptr ? " /hw" : "", sys != nullptr ? " /sys" : "");
 }
 
-#endif
+// The disks, as the host and the user left them: /hw and /sys from the
+// payload, then /usr and /usr2.  hostopts.txt (part of the payload, chosen by
+// whoever built this application) names the app and its default disks, and
+// must be read before anything consults preferences, since the app name is
+// what decides *which* preferences.  An application that ships no payload
+// disks, no hostopts.txt, and has no saved preferences gets no disks at all,
+// which is what a plain raylib-miniscript program wants.
+//
+// These mounts exist from boot, before any latch, so a host application can
+// address its own resources as /hw/... from its very first line.  Nothing here
+// restricts anything: until a script calls file.enterSandbox, paths that name
+// no mount still reach the host file system as before.
+static void MountDisksAtBoot(const char* scriptPath) {
+	MountAppPayload(scriptPath);
+	userdisks::LoadHostOptions(PayloadDir(scriptPath));
+	userdisks::MountAtBoot();
+}
 
 //--------------------------------------------------------------------------------
 // Initialize MiniScript
@@ -232,10 +247,8 @@ void InitMiniScript() {
 	// Add physicsCore (native hot spots for assets/physics.ms)
 	AddPhysicsCoreIntrinsics();
 
-#ifndef PLATFORM_WEB
-	// Add file module (desktop only)
+	// Add file module
 	AddFileModuleIntrinsics();
-#endif
 
 	// Add import and exit intrinsics
 	AddMoreIntrinsics();
@@ -245,8 +258,8 @@ void InitMiniScript() {
 
 #ifdef MS_ENABLE_INTERP
 	// Add the Interp class (child interpreters -- see notes/HOSTING_MS.md).
-	// On unless the build turns it off: Mini Micro 2 runs on this stock binary
-	// and its shell is built on Interp.
+	// On unless the build turns it off: a host application may run on this
+	// stock binary with its shell built on Interp.
 	AddInterpIntrinsics();
 #endif
 
@@ -280,13 +293,15 @@ void RunScript() {
 //--------------------------------------------------------------------------------
 
 void MainLoop() {
-#ifndef PLATFORM_WEB
+	// Writes the last slice made through a real path raylib was handed
+	// (SaveFileText and friends) are done by now; tell the host file system.
+	fs::FlushDeferredHostWrite();
+
 	// Collect any files the user dropped on the window.  raylib holds a dropped
 	// path until someone takes it, so draining here (rather than only when
 	// script asks) keeps a drop from sitting in raylib's state across frames --
 	// and the queue is what script sees, by base name, never by path.
 	userdisks::PollDroppedFiles();
-#endif
 
 	PluginsUpdate();
 
@@ -395,9 +410,13 @@ int main(int argc, char *argv[]) {
 	SetTargetFPS(60);
 	InitAudioDevice();
 
-#ifdef PLATFORM_WEB
+	// On every platform: these are what let raylib's loaders read a disk with
+	// no real files, and what keep them on the disks once sandboxed.
 	InstallLoadFileHooks();
-#endif
+
+	// Whatever this platform must do when a disk changes the host file system
+	// (on web, save browser storage); nothing on desktop.
+	fs::SetHostWriteHook(hostpaths::HostWriteHook());
 
 	// Set up path environment variables (desktop only)
 #ifndef PLATFORM_WEB
@@ -446,32 +465,17 @@ int main(int argc, char *argv[]) {
 	// MS_SCRIPT_DIR: directory containing the script being run
 	UpdateScriptDir(scriptPath);
 
-	// Mount the app payload.  The boot script's own directory is the payload,
-	// so it becomes /hw -- the hardware disk, holding whatever resources the
-	// host application ships with (Mini Micro's screen font, bezel, sticker,
-	// boot chime).  If that directory has a sys/ inside it, that becomes /sys,
-	// the system disk.  Both are read-only.
-	//
-	// These mounts exist from boot, before any latch, so a host application can
-	// address its own resources as /hw/... from its very first line.  That also
-	// fixes the working-directory-relative form those paths used to have, which
-	// was already broken for a packaged app launched from the Finder.
-	//
-	//
-	// Nothing here restricts anything.  Until a script calls file.enterSandbox,
-	// paths that name no mount still reach the host file system as before, so
-	// stock raylib-miniscript and Soda are unaffected.
-	MountAppPayload(scriptPath);
-
-	// The user disks.  hostopts.txt (part of the payload, chosen by whoever
-	// built this application) names the app and its default disk, and must be
-	// read before anything consults preferences, since the app name is what
-	// decides *which* preferences.  Then /usr and /usr2 come back as the user
-	// last left them.  An application that ships no hostopts.txt and has no
-	// saved preferences gets no user disks at all, which is what stock
-	// raylib-miniscript and Soda want.
-	userdisks::LoadHostOptions(PayloadDir(scriptPath));
-	userdisks::MountAtBoot();
+	// The boot script's own directory is the payload: its hw/ becomes /hw, the
+	// hardware disk, holding whatever resources the host application ships
+	// with; its sys/ becomes /sys, the system disk.  Both are read-only.  That
+	// also gives those resources a path that does not depend on the working
+	// directory, which a packaged app launched from the Finder needs.
+	MountDisksAtBoot(scriptPath);
+#else
+	// The file package, if any, is already loaded: emscripten holds main()
+	// until it is.  Fetching hostopts.txt or a disk image waits here, through
+	// ASYNCIFY, so the boot script never runs before its disks exist.
+	MountDisksAtBoot("assets/main.ms");
 #endif
 
 	// Initialize MiniScript

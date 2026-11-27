@@ -80,7 +80,7 @@ void AddRTextMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		Font font = LoadFont(path.c_str());
 		if (!IsFontValid(font)) return IntrinsicResult::Null;
 		rcFont++;
@@ -96,7 +96,7 @@ void AddRTextMethods(ValueDict& raylibModule) {
 	i.AddParam("codepointCount", Value::zero);
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		int fontSize = context.GetArg(1).IntValue();
 		Value codepointsVal = context.GetArg(2);
 

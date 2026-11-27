@@ -2,7 +2,7 @@
 //  FileModule.cpp
 //  raylib-miniscript
 //
-//  File module intrinsics for MiniScript (desktop only).
+//  File module intrinsics for MiniScript.
 //  Based on the file module from command-line MiniScript (ShellIntrinsics.cpp).
 //
 //  Every path here goes through the fs layer (FileSystem.h) -- nothing in this
@@ -19,8 +19,6 @@
 //  Until a script calls file.enterSandbox, fs resolution is a passthrough and
 //  everything below behaves exactly as it did before the fs layer existed.
 //
-
-#ifndef PLATFORM_WEB
 
 #include "FileModule.h"
 #include "miniscript.h"
@@ -103,7 +101,7 @@ static fs::OpenFile* LiveFileFor(Value self) {
 // system.  Sandboxed, they work on virtual paths, which are '/'-separated on
 // every platform.  Unsandboxed, they are working on host paths, so they keep
 // their old platform-specific behavior; changing that would alter what stock
-// raylib-miniscript and Soda scripts see on Windows for no reason.
+// raylib-miniscript scripts see on Windows for no reason.
 
 static IntrinsicResult intrinsic_getcwd(Context context, IntrinsicResult partialResult) {
 	return IntrinsicResult(fs::Cwd());
@@ -252,8 +250,8 @@ static IntrinsicResult intrinsic_info(Context context, IntrinsicResult partialRe
 // Mutations
 //--------------------------------------------------------------------------------
 
-// File operations return null on success and an error value on failure, as
-// in Mini Micro 1 (where the failure was a string).  Messages leave out the
+// File operations return null on success and an error value on failure.
+// Messages leave out the
 // path, which would be a host path when unsandboxed.
 static IntrinsicResult FileResult(const char* who, const String& err) {
 	if (err.empty()) return IntrinsicResult::Null;
@@ -508,9 +506,9 @@ static IntrinsicResult intrinsic_unmount(Context context, IntrinsicResult partia
 }
 
 // Files the user has dropped on the window, as maps of {name, isDirectory}.
-// Deliberately generic: Mini Micro reads every entry as a disk to mount, but
-// another application may want dropped files for something else entirely, so
-// the name says "files" rather than "disks".
+// Deliberately generic: one application reads every entry as a disk to mount,
+// but another may want dropped files for something else entirely, so the name
+// says "files" rather than "disks".
 static IntrinsicResult intrinsic_droppedFiles(Context context, IntrinsicResult partialResult) {
 	// Poll here as well as in the main loop, so a script that checks this
 	// between frames sees a drop without waiting for the next host tick.
@@ -583,8 +581,8 @@ void AddFileModuleIntrinsics() {
 		"Change the current working directory.  Returns null on success, or an error."));
 
 	// The same change of directory, spelled as an assignment: file.curdir = p.
-	// setdir stays too -- this module is Mini Micro's, and there is public code
-	// that calls it -- so these two are deliberately the same thing twice.
+	// setdir stays too -- there is public code that calls it -- so these two
+	// are deliberately the same thing twice.
 	//
 	// Change current working directory (same as setdir)
 	i = Intrinsic::Create("");
@@ -866,4 +864,3 @@ void AddFileModuleIntrinsics() {
 	f.set_Code(&intrinsic_FileHandle);
 }
 
-#endif // !PLATFORM_WEB

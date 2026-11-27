@@ -33,7 +33,7 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		Image img = LoadImage(path.c_str());
 		if (!IsImageValid(img)) return IntrinsicResult::Null;
 		rcImage++;
@@ -85,7 +85,7 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		Texture tex = LoadTexture(path.c_str());
 		if (!IsTextureValid(tex)) return IntrinsicResult::Null;
 		rcTexture++;
@@ -1237,7 +1237,7 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 	i.AddParam("frames");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		int frames = 0;
 		Image result = LoadImageAnim(path.c_str(), &frames);
 		rcImage++;
@@ -1333,9 +1333,9 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		Image img = ValueToImage(context.GetArg(0));
-		String path;
-		if (!fs::HostPathForWrite(context.GetArg(1), path)) return IntrinsicResult::Zero;
-		return IntrinsicResult(ExportImage(img, path.c_str()));
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(1))) return IntrinsicResult::Zero;
+		return IntrinsicResult(out.Commit(ExportImage(img, out.Path())));
 	});
 	raylibModule.SetValue("ExportImage", WithNote(i,
 		"Export image data to file; the file format depends on the fileName extension. Returns "
@@ -1362,9 +1362,9 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		Image img = ValueToImage(context.GetArg(0));
-		String path;
-		if (!fs::HostPathForWrite(context.GetArg(1), path)) return IntrinsicResult::Zero;
-		return IntrinsicResult(ExportImageAsCode(img, path.c_str()));
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(1))) return IntrinsicResult::Zero;
+		return IntrinsicResult(out.Commit(ExportImageAsCode(img, out.Path())));
 	});
 	raylibModule.SetValue("ExportImageAsCode", WithNote(i,
 		"Export image as a C code file (.h) defining an array of bytes. Returns true on success"));
@@ -1395,7 +1395,7 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 	i.AddParam("headerSize");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		int width = context.GetArg(1).IntValue();
 		int height = context.GetArg(2).IntValue();
 		int format = context.GetArg(3).IntValue();

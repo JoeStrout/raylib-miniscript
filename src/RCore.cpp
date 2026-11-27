@@ -8,6 +8,7 @@
 #include "RaylibIntrinsics.h"
 #include "RaylibTypes.h"
 #include "FileSystem.h"
+#include "loadfile.h"
 #include "RawData.h"
 #include "raylib.h"
 #include "rcamera.h"
@@ -661,10 +662,12 @@ struct RaylibCallbackBridgeState {
 static RaylibCallbackBridgeState g_callbackBridgeState;
 
 void ResetRaylibCallbackBridge() {
+	// The load callbacks belong to the host (loadfile.cpp); a script's are
+	// chained behind them, so removing the script's leaves the host's in place.
+	SetScriptLoadFileDataHook(nullptr);
+	SetScriptLoadFileTextHook(nullptr);
 #ifndef PLATFORM_WEB
-	SetLoadFileDataCallback(nullptr);
 	SetSaveFileDataCallback(nullptr);
-	SetLoadFileTextCallback(nullptr);
 	SetSaveFileTextCallback(nullptr);
 	SetTraceLogCallback(nullptr);
 #endif
@@ -762,52 +765,86 @@ static bool MiniScriptSaveFileTextBridge(const char* fileName, const char* text)
 static void MiniScriptTraceLogBridge(int logLevel, const char* text, va_list args) {
 	if (g_callbackBridgeState.invokingTraceLogCallback) return;
 
-	char stackBuffer[2048];
-	stackBuffer[0] = '\0';
-
+	std::string message;
 	if (text != nullptr) {
+		char stackBuffer[2048];
 		va_list argsCopy;
 		va_copy(argsCopy, args);
 		int written = vsnprintf(stackBuffer, sizeof(stackBuffer), text, argsCopy);
 		va_end(argsCopy);
-
-		if (written < 0) {
-			stackBuffer[0] = '\0';
-		} else if ((size_t)written >= sizeof(stackBuffer)) {
-			size_t needed = (size_t)written + 1;
-			char* dynamicBuffer = (char*)malloc(needed);
-			if (dynamicBuffer != nullptr) {
-				va_list argsCopy2;
-				va_copy(argsCopy2, args);
-				vsnprintf(dynamicBuffer, needed, text, argsCopy2);
-				va_end(argsCopy2);
-
-				ValueList argsList;
-				argsList.Add(Value(logLevel));
-				argsList.Add(Value(String(dynamicBuffer)));
-
-				g_callbackBridgeState.invokingTraceLogCallback = true;
-				Value ignored;
-				bool ok = InvokeMiniScriptCallback(g_callbackBridgeState.traceLogCallback, argsList, &ignored);
-				g_callbackBridgeState.invokingTraceLogCallback = false;
-
-				if (!ok) fprintf(stderr, "[raylib:%d] %s\n", logLevel, dynamicBuffer);
-				free(dynamicBuffer);
-				return;
-			}
+		if (written >= 0 && (size_t)written < sizeof(stackBuffer)) {
+			message = stackBuffer;
+		} else if (written >= 0) {
+			std::vector<char> dynamicBuffer((size_t)written + 1);
+			va_list argsCopy2;
+			va_copy(argsCopy2, args);
+			vsnprintf(dynamicBuffer.data(), dynamicBuffer.size(), text, argsCopy2);
+			va_end(argsCopy2);
+			message = dynamicBuffer.data();
 		}
+	}
+
+	// raylib's messages name the files it touches by the paths it was given,
+	// which are real host paths (or fs's marked paths).  Once sandboxed, none
+	// of those may reach script, so the messages go to stderr instead -- the
+	// same place fs logs its rejections.
+	if (fs::IsSandboxed()) {
+		fprintf(stderr, "[raylib:%d] %s\n", logLevel, message.c_str());
+		return;
+	}
+
+	// Before the latch, the only host-side token worth tidying is a marked
+	// path: show the script the virtual path it asked for.
+	for (size_t pos = message.find("/\x01vfs/"); pos != std::string::npos; pos = message.find("/\x01vfs/", pos)) {
+		message.erase(pos, 5);
 	}
 
 	ValueList argsList;
 	argsList.Add(Value(logLevel));
-	argsList.Add(Value(String(stackBuffer)));
+	argsList.Add(Value(String(message.c_str())));
 
 	g_callbackBridgeState.invokingTraceLogCallback = true;
 	Value ignored;
 	bool ok = InvokeMiniScriptCallback(g_callbackBridgeState.traceLogCallback, argsList, &ignored);
 	g_callbackBridgeState.invokingTraceLogCallback = false;
 
-	if (!ok) fprintf(stderr, "[raylib:%d] %s\n", logLevel, stackBuffer);
+	if (!ok) fprintf(stderr, "[raylib:%d] %s\n", logLevel, message.c_str());
+}
+
+//--------------------------------------------------------------------------------
+// File* functions on disks with no real file
+//--------------------------------------------------------------------------------
+//
+// raylib's File*/Directory* functions stat, rename and remove real files, so a
+// path on a disk with no real file (a zip disk) cannot be handed to them -- not
+// even as fs's marked path.  These do the same jobs through fs instead.  Each is
+// reached only when fs::HostPath (or HostPathForWrite) has already declined, so
+// raylib's own behavior on real files is untouched.
+
+// Info for a path on a disk with no real file; false otherwise, or if absent.
+static bool VirtualFileInfo(Value path, fs::FileInfo& info) {
+	fs::Resolved r;
+	if (!fs::VirtualOnly(path.ToString(), r)) return false;
+	return fs::GetInfo(r.virtualPath, info);
+}
+
+// Create a virtual directory and any missing parents, as raylib's
+// MakeDirectory does.  Returns 0 on success, like raylib.
+static int VirtualMakeDirs(const String& virtualPath) {
+	bool isDir = false;
+	if (fs::Exists(virtualPath, isDir)) return isDir ? 0 : -1;
+	String parent = fs::StripFileName(virtualPath);
+	if (parent != virtualPath && !parent.empty() && VirtualMakeDirs(parent) != 0) return -1;
+	return fs::MakeDir(virtualPath).empty() ? 0 : -1;
+}
+
+// Both ends of a rename/copy/move, when at least one has no real file.  The
+// destination (and, for a move, the source) must be on a writable disk.
+static bool VirtualPair(Value src, Value dst, bool srcWritable, fs::Resolved& rs, fs::Resolved& rd) {
+	if (!fs::Resolve(src.ToString(), rs) || !fs::Resolve(dst.ToString(), rd)) return false;
+	if (!rd.backend->IsWritable() || (srcWritable && !rs.backend->IsWritable())) return false;
+	bool isDir = false;
+	return fs::Exists(rs.virtualPath, isDir) && !isDir;
 }
 
 void AddRCoreMethods(ValueDict& raylibModule) {
@@ -1167,8 +1204,8 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		String vsArg = context.GetArg(0).ToString();
 		String fsArg = context.GetArg(1).ToString();
 		String vsFileName, fsFileName;
-		if (vsArg.LengthB() > 0 && !fs::HostPath(vsArg, vsFileName)) return IntrinsicResult::Null;
-		if (fsArg.LengthB() > 0 && !fs::HostPath(fsArg, fsFileName)) return IntrinsicResult::Null;
+		if (vsArg.LengthB() > 0 && !fs::LoaderPath(vsArg, vsFileName)) return IntrinsicResult::Null;
+		if (fsArg.LengthB() > 0 && !fs::LoaderPath(fsArg, fsFileName)) return IntrinsicResult::Null;
 #ifdef PLATFORM_WEB
 		// Load the text ourselves, so it can go through AdaptShaderCode.
 		String vsCode, fsCode;
@@ -2810,15 +2847,17 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i.set_Code(INTRINSIC_LAMBDA {
 		// Resolve through the file system, as ExportImage does, so the path is
 		// relative to file.curdir and subject to the sandbox's mounts.
-		String path;
-		if (!fs::HostPathForWrite(context.GetArg(0), path)) return IntrinsicResult::Null;
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(0))) return IntrinsicResult::Null;
 		// raylib puts a relative path under the working directory it saw at
 		// InitWindow, so hand it an absolute one.
+		String path(out.Path());
 		const char* p = path.c_str();
 		bool absolute = (p[0] == '/' || p[0] == '\\'
 			|| (p[0] != '\0' && p[1] == ':'));   // Windows drive letter
 		if (!absolute) path = String(GetWorkingDirectory()) + "/" + path;
 		TakeScreenshot(path.c_str());
+		out.Commit(true);
 		return IntrinsicResult::Null;
 	});
 	raylibModule.SetValue("TakeScreenshot", WithNote(i,
@@ -2916,7 +2955,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		// Hold the String in a named local: ToString() returns a temporary whose
 		// c_str() would otherwise dangle before LoadFileText reads it.
 		String fileName;
-		if (!fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), fileName)) return IntrinsicResult::Null;
 		char *text = LoadFileText(fileName.c_str());
 		if (text == nullptr) return IntrinsicResult::Null;
 		String ret(text);
@@ -2934,7 +2973,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		// (On web, raylib reaches this through the fetch hook installed by
 		// InstallLoadFileHooks, as LoadFileText does.)
 		String fileName;
-		if (!fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), fileName)) return IntrinsicResult::Null;
 		int dataSize = 0;
 		unsigned char* data = LoadFileData(fileName.c_str(), &dataSize);
 		if (data == nullptr || dataSize <= 0) return IntrinsicResult::Null;
@@ -2982,8 +3021,8 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		PrintWebNotSupported("SaveFileData");
 		return IntrinsicResult::Zero;
 	#endif
-		String fileName;
-		if (!fs::HostPathForWrite(context.GetArg(0), fileName)) return IntrinsicResult::Zero;
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(0))) return IntrinsicResult::Zero;
 		Value dataValue = context.GetArg(1);
 		int dataSize = context.GetArg(2).IntValue();
 
@@ -2992,7 +3031,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		int byteCount = 0;
 		if (!GetBytesFromValue(dataValue, dataSize, scratch, &bytes, &byteCount)) return IntrinsicResult::Zero;
 
-		return IntrinsicResult(SaveFileData(fileName.c_str(), (void*)bytes, byteCount));
+		return IntrinsicResult(out.Commit(SaveFileData(out.Path(), (void*)bytes, byteCount)));
 	});
 	raylibModule.SetValue("SaveFileData", WithNote(i,
 		"Save data (RawData, string, or list of byte values) to file; if dataSize > 0, only that "
@@ -3009,15 +3048,15 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	#endif
 		Value dataValue = context.GetArg(0);
 		int dataSize = context.GetArg(1).IntValue();
-		String fileName;
-		if (!fs::HostPathForWrite(context.GetArg(2), fileName)) return IntrinsicResult::Zero;
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(2))) return IntrinsicResult::Zero;
 
 		std::vector<unsigned char> scratch;
 		const unsigned char* bytes = nullptr;
 		int byteCount = 0;
 		if (!GetBytesFromValue(dataValue, dataSize, scratch, &bytes, &byteCount)) return IntrinsicResult::Zero;
 
-		return IntrinsicResult(ExportDataAsCode(bytes, byteCount, fileName.c_str()));
+		return IntrinsicResult(out.Commit(ExportDataAsCode(bytes, byteCount, out.Path())));
 	});
 	raylibModule.SetValue("ExportDataAsCode", WithNote(i,
 		"Export data (RawData, string, or list of byte values) to code (.h); if dataSize > 0, "
@@ -3040,10 +3079,10 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		PrintWebNotSupported("SaveFileText");
 		return IntrinsicResult::Zero;
 	#endif
-		String fileName;
-		if (!fs::HostPathForWrite(context.GetArg(0), fileName)) return IntrinsicResult::Zero;
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(0))) return IntrinsicResult::Zero;
 		String text = context.GetArg(1).ToString();
-		return IntrinsicResult(SaveFileText(fileName.c_str(), text.c_str()));
+		return IntrinsicResult(out.Commit(SaveFileText(out.Path(), text.c_str())));
 	});
 	raylibModule.SetValue("SaveFileText", WithNote(i,
 		"Save text data to file (write). Returns true on success. Not supported on web"));
@@ -3059,7 +3098,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		Value callback = context.GetArg(0);
 		if (callback.IsNull()) {
 			g_callbackBridgeState.loadFileDataCallback = Value::Null;
-			SetLoadFileDataCallback(nullptr);
+			SetScriptLoadFileDataHook(nullptr);
 			return IntrinsicResult::Null;
 		}
 		if (!IsFunctionOrNull(callback)) {
@@ -3074,7 +3113,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		}
 
 		g_callbackBridgeState.loadFileDataCallback = callback;
-		SetLoadFileDataCallback(MiniScriptLoadFileDataBridge);
+		SetScriptLoadFileDataHook(MiniScriptLoadFileDataBridge);
 		return IntrinsicResult::Null;
 	});
 	raylibModule.SetValue("SetLoadFileDataCallback", WithNote(i,
@@ -3127,7 +3166,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		Value callback = context.GetArg(0);
 		if (callback.IsNull()) {
 			g_callbackBridgeState.loadFileTextCallback = Value::Null;
-			SetLoadFileTextCallback(nullptr);
+			SetScriptLoadFileTextHook(nullptr);
 			return IntrinsicResult::Null;
 		}
 		if (!IsFunctionOrNull(callback)) {
@@ -3142,7 +3181,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		}
 
 		g_callbackBridgeState.loadFileTextCallback = callback;
-		SetLoadFileTextCallback(MiniScriptLoadFileTextBridge);
+		SetScriptLoadFileTextHook(MiniScriptLoadFileTextBridge);
 		return IntrinsicResult::Null;
 	});
 	raylibModule.SetValue("SetLoadFileTextCallback", WithNote(i,
@@ -3190,11 +3229,14 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		PrintWebNotSupported("FileRename");
 		return IntrinsicResult(-1);
 	#endif
-		String fileName;
-		if (!fs::HostPathForWrite(context.GetArg(0), fileName)) return IntrinsicResult(-1);
-		String fileRename;
-		if (!fs::HostPathForWrite(context.GetArg(1), fileRename)) return IntrinsicResult(-1);
-		return IntrinsicResult(FileRename(fileName.c_str(), fileRename.c_str()));
+		String fileName, fileRename;
+		if (fs::HostPathForWrite(context.GetArg(0), fileName)
+				&& fs::HostPathForWrite(context.GetArg(1), fileRename)) {
+			return IntrinsicResult(FileRename(fileName.c_str(), fileRename.c_str()));
+		}
+		fs::Resolved rs, rd;
+		if (!VirtualPair(context.GetArg(0), context.GetArg(1), true, rs, rd)) return IntrinsicResult(-1);
+		return IntrinsicResult(fs::MoveOrCopy(rs.virtualPath, rd.virtualPath, true, true).empty() ? 0 : -1);
 	});
 	raylibModule.SetValue("FileRename", WithNote(i,
 		"Rename file (if it exists); returns 0 on success. Not supported on web"));
@@ -3207,8 +3249,10 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult(-1);
 	#endif
 		String fileName;
-		if (!fs::HostPathForWrite(context.GetArg(0), fileName)) return IntrinsicResult(-1);
-		return IntrinsicResult(FileRemove(fileName.c_str()));
+		if (fs::HostPathForWrite(context.GetArg(0), fileName)) return IntrinsicResult(FileRemove(fileName.c_str()));
+		fs::Resolved r;
+		if (!fs::VirtualOnly(context.GetArg(0).ToString(), r, true)) return IntrinsicResult(-1);
+		return IntrinsicResult(fs::Delete(r.virtualPath).empty() ? 0 : -1);
 	});
 	raylibModule.SetValue("FileRemove", WithNote(i,
 		"Remove file (if it exists); returns 0 on success. Not supported on web"));
@@ -3221,11 +3265,14 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		PrintWebNotSupported("FileCopy");
 		return IntrinsicResult(-1);
 	#endif
-		String srcPath;
-		if (!fs::HostPath(context.GetArg(0), srcPath)) return IntrinsicResult(-1);
-		String dstPath;
-		if (!fs::HostPathForWrite(context.GetArg(1), dstPath)) return IntrinsicResult(-1);
-		return IntrinsicResult(FileCopy(srcPath.c_str(), dstPath.c_str()));
+		String srcPath, dstPath;
+		if (fs::HostPath(context.GetArg(0), srcPath) && fs::HostPathForWrite(context.GetArg(1), dstPath)) {
+			return IntrinsicResult(FileCopy(srcPath.c_str(), dstPath.c_str()));
+		}
+		fs::Resolved rs, rd;
+		if (!VirtualPair(context.GetArg(0), context.GetArg(1), false, rs, rd)) return IntrinsicResult(-1);
+		if (VirtualMakeDirs(fs::StripFileName(rd.virtualPath)) != 0) return IntrinsicResult(-1);
+		return IntrinsicResult(fs::MoveOrCopy(rs.virtualPath, rd.virtualPath, false, true).empty() ? 0 : -1);
 	});
 	raylibModule.SetValue("FileCopy", WithNote(i,
 		"Copy file from one path to another; returns 0 on success. If the destination path does "
@@ -3239,11 +3286,14 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		PrintWebNotSupported("FileMove");
 		return IntrinsicResult(-1);
 	#endif
-		String srcPath;
-		if (!fs::HostPathForWrite(context.GetArg(0), srcPath)) return IntrinsicResult(-1);
-		String dstPath;
-		if (!fs::HostPathForWrite(context.GetArg(1), dstPath)) return IntrinsicResult(-1);
-		return IntrinsicResult(FileMove(srcPath.c_str(), dstPath.c_str()));
+		String srcPath, dstPath;
+		if (fs::HostPathForWrite(context.GetArg(0), srcPath) && fs::HostPathForWrite(context.GetArg(1), dstPath)) {
+			return IntrinsicResult(FileMove(srcPath.c_str(), dstPath.c_str()));
+		}
+		fs::Resolved rs, rd;
+		if (!VirtualPair(context.GetArg(0), context.GetArg(1), true, rs, rd)) return IntrinsicResult(-1);
+		if (VirtualMakeDirs(fs::StripFileName(rd.virtualPath)) != 0) return IntrinsicResult(-1);
+		return IntrinsicResult(fs::MoveOrCopy(rs.virtualPath, rd.virtualPath, true, true).empty() ? 0 : -1);
 	});
 	raylibModule.SetValue("FileMove", WithNote(i,
 		"Move file from one directory to another; returns 0 on success. If destination "
@@ -3259,10 +3309,20 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult(-1);
 	#endif
 		String fileName;
-		if (!fs::HostPathForWrite(context.GetArg(0), fileName)) return IntrinsicResult(-1);
 		String search = context.GetArg(1).ToString();
 		String replacement = context.GetArg(2).ToString();
-		return IntrinsicResult(FileTextReplace(fileName.c_str(), search.c_str(), replacement.c_str()));
+		if (fs::HostPathForWrite(context.GetArg(0), fileName)) {
+			return IntrinsicResult(FileTextReplace(fileName.c_str(), search.c_str(), replacement.c_str()));
+		}
+		fs::Resolved r;
+		String text;
+		if (!fs::VirtualOnly(context.GetArg(0).ToString(), r, true)) return IntrinsicResult(-1);
+		if (!fs::ReadText(r.virtualPath, text)) return IntrinsicResult(-1);
+		char* updated = TextReplaceAlloc(text.c_str(), search.c_str(), replacement.c_str());
+		if (updated == nullptr) return IntrinsicResult(-1);
+		bool saved = fs::WriteText(r.virtualPath, String(updated)).empty();
+		MemFree(updated);
+		return IntrinsicResult(saved ? 0 : -1);
 	});
 	raylibModule.SetValue("FileTextReplace", WithNote(i,
 		"Replace text in an existing file; returns 0 on success. Not supported on web"));
@@ -3276,9 +3336,16 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult(-1);
 	#endif
 		String fileName;
-		if (!fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult(-1);
 		String search = context.GetArg(1).ToString();
-		return IntrinsicResult(FileTextFindIndex(fileName.c_str(), search.c_str()));
+		if (fs::HostPath(context.GetArg(0), fileName)) {
+			return IntrinsicResult(FileTextFindIndex(fileName.c_str(), search.c_str()));
+		}
+		fs::Resolved r;
+		String text;
+		if (!fs::VirtualOnly(context.GetArg(0).ToString(), r)) return IntrinsicResult(-1);
+		if (!fs::ReadText(r.virtualPath, text)) return IntrinsicResult(-1);
+		const char* found = strstr(text.c_str(), search.c_str());   // a byte index, as raylib's is
+		return IntrinsicResult(found == nullptr ? -1 : (int)(found - text.c_str()));
 	});
 	raylibModule.SetValue("FileTextFindIndex", WithNote(i,
 		"Find text index position in an existing file, or -1 if not found. Not supported on web"));
@@ -3288,8 +3355,9 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i.set_Code(INTRINSIC_LAMBDA {
 		// (On web this sees the in-memory file system, i.e. a preloaded file package.)
 		String fileName;
-		if (!fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult::Zero;
-		return IntrinsicResult(FileExists(fileName.c_str()));
+		if (fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult(FileExists(fileName.c_str()));
+		fs::FileInfo info;   // raylib's is true for a directory too
+		return IntrinsicResult(VirtualFileInfo(context.GetArg(0), info));
 	});
 	raylibModule.SetValue("FileExists", WithNote(i,
 		"Check if the file exists"));
@@ -3299,8 +3367,9 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i.set_Code(INTRINSIC_LAMBDA {
 		// (On web this sees the in-memory file system, i.e. a preloaded file package.)
 		String dirPath;
-		if (!fs::HostPath(context.GetArg(0), dirPath)) return IntrinsicResult::Zero;
-		return IntrinsicResult(DirectoryExists(dirPath.c_str()));
+		if (fs::HostPath(context.GetArg(0), dirPath)) return IntrinsicResult(DirectoryExists(dirPath.c_str()));
+		fs::FileInfo info;
+		return IntrinsicResult(VirtualFileInfo(context.GetArg(0), info) && info.isDirectory);
 	});
 	raylibModule.SetValue("DirectoryExists", WithNote(i,
 		"Check if directory path exists"));
@@ -3313,8 +3382,10 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult::Zero;
 	#endif
 		String fileName;
-		if (!fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult::Zero;
-		return IntrinsicResult(GetFileLength(fileName.c_str()));
+		if (fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult(GetFileLength(fileName.c_str()));
+		fs::FileInfo info;
+		if (!VirtualFileInfo(context.GetArg(0), info) || info.isDirectory) return IntrinsicResult::Zero;
+		return IntrinsicResult((double)info.size);
 	});
 	raylibModule.SetValue("GetFileLength", WithNote(i,
 		"Get file length in bytes. Not supported on web"));
@@ -3327,8 +3398,16 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult::Zero;
 	#endif
 		String fileName;
-		if (!fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult::Zero;
-		return IntrinsicResult((double)GetFileModTime(fileName.c_str()));
+		if (fs::HostPath(context.GetArg(0), fileName)) return IntrinsicResult((double)GetFileModTime(fileName.c_str()));
+		fs::FileInfo info;
+		if (!VirtualFileInfo(context.GetArg(0), info)) return IntrinsicResult::Zero;
+		struct tm t = {};
+		if (sscanf(info.date.c_str(), "%d-%d-%d %d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday,
+				&t.tm_hour, &t.tm_min, &t.tm_sec) != 6) return IntrinsicResult::Zero;
+		t.tm_year -= 1900;
+		t.tm_mon -= 1;
+		t.tm_isdst = -1;   // fs dates are local time
+		return IntrinsicResult((double)mktime(&t));
 	});
 	raylibModule.SetValue("GetFileModTime", WithNote(i,
 		"Get file modification time (last write time), in seconds since the Unix epoch. Not "
@@ -3412,8 +3491,10 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult(-1);
 	#endif
 		String dirPath;
-		if (!fs::HostPathForWrite(context.GetArg(0), dirPath)) return IntrinsicResult(-1);
-		return IntrinsicResult(MakeDirectory(dirPath.c_str()));
+		if (fs::HostPathForWrite(context.GetArg(0), dirPath)) return IntrinsicResult(MakeDirectory(dirPath.c_str()));
+		fs::Resolved r;
+		if (!fs::VirtualOnly(context.GetArg(0).ToString(), r, true)) return IntrinsicResult(-1);
+		return IntrinsicResult(VirtualMakeDirs(r.virtualPath));
 	});
 	raylibModule.SetValue("MakeDirectory", WithNote(i,
 		"Create directories (including full path requested); returns 0 on success. Not "
@@ -3443,8 +3524,9 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult::Zero;
 	#endif
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Zero;
-		return IntrinsicResult(IsPathFile(path.c_str()));
+		if (fs::HostPath(context.GetArg(0), path)) return IntrinsicResult(IsPathFile(path.c_str()));
+		fs::FileInfo info;
+		return IntrinsicResult(VirtualFileInfo(context.GetArg(0), info) && !info.isDirectory);
 	});
 	raylibModule.SetValue("IsPathFile", WithNote(i,
 		"Check if provided path points to a file. Not supported on web"));
@@ -3457,10 +3539,13 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult::Zero;
 	#endif
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Zero;
 		// raylib 6.2's IsPathDirectory returns true for any path that is not a
 		// regular file, including paths that don't exist; require existence too.
-		return IntrinsicResult(IsPathDirectory(path.c_str()) && DirectoryExists(path.c_str()));
+		if (fs::HostPath(context.GetArg(0), path)) {
+			return IntrinsicResult(IsPathDirectory(path.c_str()) && DirectoryExists(path.c_str()));
+		}
+		fs::FileInfo info;
+		return IntrinsicResult(VirtualFileInfo(context.GetArg(0), info) && info.isDirectory);
 	});
 	raylibModule.SetValue("IsPathDirectory", WithNote(i,
 		"Check if provided path points to an existing directory. Not supported on web"));
@@ -3483,8 +3568,16 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult::Zero;
 	#endif
 		String filePath;
-		if (!fs::HostPath(context.GetArg(0), filePath)) return IntrinsicResult::Zero;
-		return IntrinsicResult(IsFileHidden(filePath.c_str()));
+		if (fs::HostPath(context.GetArg(0), filePath)) return IntrinsicResult(IsFileHidden(filePath.c_str()));
+		// No OS attributes on such a disk: hidden means a leading dot, as raylib
+		// decides it on every platform but Windows.
+		fs::Resolved r;
+		fs::FileInfo info;
+		if (!fs::VirtualOnly(context.GetArg(0).ToString(), r) || !fs::GetInfo(r.virtualPath, info)) {
+			return IntrinsicResult::Zero;
+		}
+		String name = fs::GetFileName(r.virtualPath);
+		return IntrinsicResult(name.LengthB() > 0 && name.c_str()[0] == '.' && name != "." && name != "..");
 	});
 	raylibModule.SetValue("IsFileHidden", WithNote(i,
 		"Check if file path (file or directory) is hidden by OS. Not supported on web"));
@@ -3506,7 +3599,8 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult(Value::make_list(0));
 	#endif
 		String dirPath = context.GetArg(0).ToString();
-		if (fs::IsSandboxed()) {
+		fs::Resolved onDisk;
+		if (fs::IsSandboxed() || fs::VirtualOnly(dirPath, onDisk)) {
 			// raylib's own version returns real host paths, which must never
 			// reach script -- so sandboxed we list through fs and hand back
 			// virtual ones.  This is also the only listing that can see /hw.
@@ -3612,7 +3706,8 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult::Zero;
 	#endif
 		String dirPath = context.GetArg(0).ToString();
-		if (fs::IsSandboxed()) {
+		fs::Resolved onDisk;
+		if (fs::IsSandboxed() || fs::VirtualOnly(dirPath, onDisk)) {
 			String virtualDir;
 			std::vector<String> names;
 			if (!fs::ResolvePath(dirPath, virtualDir)) return IntrinsicResult::Zero;
@@ -3805,9 +3900,11 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		// An empty name means "start a new empty list", so only resolve a name
 		// that was actually given.
 		String nameArg = context.GetArg(0).ToString();
-		String fileName;
-		if (nameArg.LengthB() > 0 && !fs::HostPath(nameArg, fileName)) return IntrinsicResult::Null;
-		const char* fileNamePtr = fileName.LengthB() > 0 ? fileName.c_str() : nullptr;
+		// raylib reads the file itself (fopen), so a disk with no real file
+		// supplies a temporary copy.
+		fs::StagedFile in;
+		if (nameArg.LengthB() > 0 && !in.OpenForRead(Value(nameArg))) return IntrinsicResult::Null;
+		const char* fileNamePtr = nameArg.LengthB() > 0 ? in.Path() : nullptr;
 		AutomationEventList list = LoadAutomationEventList(fileNamePtr);
 		return IntrinsicResult(AutomationEventListToValue(list));
 	});
@@ -3852,11 +3949,11 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult::Zero;
 	#endif
 		Value listValue = context.GetArg(0);
-		String fileName;
-		if (!fs::HostPathForWrite(context.GetArg(1), fileName)) return IntrinsicResult::Zero;
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(1))) return IntrinsicResult::Zero;
 
 		AutomationEventList* listPtr = GetAutomationEventListPtr(listValue);
-		if (listPtr != nullptr) return IntrinsicResult(ExportAutomationEventList(*listPtr, fileName.c_str()));
+		if (listPtr != nullptr) return IntrinsicResult(out.Commit(ExportAutomationEventList(*listPtr, out.Path())));
 
 		if (listValue.Type() != ValueType::Map) return IntrinsicResult::Zero;
 
@@ -3873,7 +3970,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		list.count = (unsigned int)events.size();
 		list.capacity = (unsigned int)events.size();
 		list.events = events.empty() ? nullptr : events.data();
-		return IntrinsicResult(ExportAutomationEventList(list, fileName.c_str()));
+		return IntrinsicResult(out.Commit(ExportAutomationEventList(list, out.Path())));
 	});
 	raylibModule.SetValue("ExportAutomationEventList", WithNote(i,
 		"Export automation events list as text file; returns true on success. Not supported on "
@@ -4027,6 +4124,8 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i = Intrinsic::Create("");
 	i.AddParam("callback", Value::Null);
 	i.set_Code(INTRINSIC_LAMBDA {
+		// raylib's messages carry real host paths; see MiniScriptTraceLogBridge.
+		if (fs::RefuseWhenSandboxed("SetTraceLogCallback")) return IntrinsicResult::Null;
 	#ifdef PLATFORM_WEB
 		PrintWebNotSupported("SetTraceLogCallback");
 		return IntrinsicResult::Null;
@@ -4056,7 +4155,8 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	});
 	raylibModule.SetValue("SetTraceLogCallback", WithNote(i,
 		"Set custom trace log handler: a function(logLevel, text), or null to restore default "
-		"logging. Not supported on web"));
+		"logging. Refused once sandboxed, and an earlier handler stops receiving messages then; "
+		"not supported on web"));
 
 	i = Intrinsic::Create("");
 	i.AddParam("logLevel");

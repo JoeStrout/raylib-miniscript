@@ -8,6 +8,7 @@
 #include "RaylibIntrinsics.h"
 #include "RaylibTypes.h"
 #include "FileSystem.h"
+#include <cstring>
 #include "RawData.h"
 #include "raylib.h"
 #include "miniscript.h"
@@ -71,7 +72,7 @@ void AddRAudioMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		Wave wave = LoadWave(path.c_str());
 		if (!IsWaveValid(wave)) return IntrinsicResult::Null;
 		rcWave++;
@@ -260,9 +261,9 @@ void AddRAudioMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		Wave wave = ValueToWave(context.GetArg(0));
-		String path;
-		if (!fs::HostPathForWrite(context.GetArg(1), path)) return IntrinsicResult::Zero;
-		return IntrinsicResult(ExportWave(wave, path.c_str()));
+		fs::StagedFile out;   // a disk with no real file gets a temporary to commit
+		if (!out.OpenForWrite(context.GetArg(1))) return IntrinsicResult::Zero;
+		return IntrinsicResult(out.Commit(ExportWave(wave, out.Path())));
 	});
 	raylibModule.SetValue("ExportWave", WithNote(i,
 		"Export wave data to file; returns true on success"));
@@ -325,9 +326,32 @@ void AddRAudioMethods(ValueDict& raylibModule) {
 	i = Intrinsic::Create("");
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
+		// raylib's music decoders open the file themselves, so a disk with no
+		// real file has to supply the bytes instead.  They are read while the
+		// music plays, so they live as long as it does (ReleaseMusicMemory).
+		Music music = {};
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
-		Music music = LoadMusicStream(path.c_str());
+		fs::Resolved res;
+		if (fs::HostPath(context.GetArg(0), path)) {
+			music = LoadMusicStream(path.c_str());
+		} else if (fs::VirtualOnly(context.GetArg(0).ToString(), res)) {
+			BinaryData* data = res.backend->ReadBinary(res.relPath);
+			if (data == nullptr) return IntrinsicResult::Null;
+			unsigned char* bytes = nullptr;
+			if (data->length > 0 && data->length <= 0x7FFFFFFF) {
+				bytes = (unsigned char*)MemAlloc((unsigned int)data->length);
+				if (bytes != nullptr) memcpy(bytes, data->bytes, (size_t)data->length);
+			}
+			int size = (int)data->length;
+			delete data;
+			if (bytes == nullptr) return IntrinsicResult::Null;
+			String ext = fs::GetFileName(res.virtualPath);
+			music = LoadMusicStreamFromMemory(GetFileExtension(ext.c_str()), bytes, size);
+			if (!IsMusicValid(music)) { MemFree(bytes); return IntrinsicResult::Null; }
+			KeepMusicMemory(music, bytes);
+		} else {
+			return IntrinsicResult::Null;
+		}
 		if (!IsMusicValid(music)) return IntrinsicResult::Null;
 		rcMusic++;
 		return IntrinsicResult(MusicToValue(music));
@@ -363,6 +387,7 @@ void AddRAudioMethods(ValueDict& raylibModule) {
 		Music music;
 		if (!TakeResource(context.GetArg(0), &music)) return IntrinsicResult::Null;
 		UnloadMusicStream(music);
+		ReleaseMusicMemory(music);
 		rcMusic--;
 		return IntrinsicResult::Null;
 	});
@@ -505,7 +530,7 @@ void AddRAudioMethods(ValueDict& raylibModule) {
 	i.AddParam("fileName");
 	i.set_Code(INTRINSIC_LAMBDA {
 		String path;
-		if (!fs::HostPath(context.GetArg(0), path)) return IntrinsicResult::Null;
+		if (!fs::LoaderPath(context.GetArg(0), path)) return IntrinsicResult::Null;
 		Sound sound = LoadSound(path.c_str());
 		if (!IsSoundValid(sound)) return IntrinsicResult::Null;
 		rcSound++;

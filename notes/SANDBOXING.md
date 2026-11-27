@@ -98,9 +98,9 @@ finding that out after every call site is written means rewriting all of them.
 Raylib's loaders (`LoadTexture`, `LoadSound`, `LoadFont`, ...) want a real file
 on disk. So a backend may *optionally* offer "here is a real path for this
 file." The real-directory backend does; zip and IndexedDB decline, and those
-loaders fall back to raylib's memory variants (`LoadImageFromMemory`,
-`LoadFontFromMemory`, `LoadMusicStreamFromMemory`, and so on) using bytes from
-the backend.
+loaders get their bytes from the backend instead. As built, that is mostly not
+through raylib's `*FromMemory` variants but through raylib's own
+`LoadFileData`/`LoadFileText` callbacks — see "Step B notes".
 
 Desktop real-directory mounts thus stay as cheap as string translation, without
 the interface assuming that case.
@@ -171,12 +171,8 @@ break after lockdown in a path nobody tests.
 
 A `mount(name, realPath)` intrinsic would give the whole thing away — malicious
 code just mounts `/`. The rule that preserves the guarantee is that **script may
-request a mount but never names the target**. Three things satisfy that rule:
+request a mount but never names the target**.
 
-- **A file picker**: an intrinsic that opens a *native* directory/file picker
-  and mounts whatever the user chooses. Code can pester the user with a dialog;
-  it cannot pick a directory. This is the same guarantee Mini Micro 1 gets from
-  its Unity file dialog.
 - **Drag and drop**: a drop *is* the user naming a target, exactly as a picker
   is. Script mounts a dropped file by index and sees only its base name.
 - **An app-data mount**: script names a subfolder of a root the *host* chose
@@ -192,8 +188,7 @@ Unmounting is safe to expose directly, for user disks.
 
 ## A trusted interpreter
 
-A native picker satisfies the rule above, but it looks like the host OS rather
-than like the application.  An application that wants its own file browser --
+An application that wants its own file browser for mounting a sandbox disk --
 Mini Micro 2's disk slots, or a Soda-based tool with Open and Save dialogs --
 needs some MiniScript that can see the host file system while the rest stays
 sandboxed.  This section is how to have that without handing it to everyone.
@@ -382,12 +377,11 @@ Worth a comment there so it stays that way.
    `import` and `http` hardening lands here too.
 5. **User disks**: `/usr` and `/usr2` become mountable (to real directories) —
    remembered across runs in a prefs file, mountable by drag and drop, and
-   mountable by script into this application's own data directory. A native
-   picker last, since the other three cover the real cases.
+   mountable by script into this application's own data directory.
 6. **Zip backend**, read and write, so a `.minidisk` can be mounted as `/usr`
    or `/usr2`.
 7. **Web**: `/usr` from a `.minidisk` prepared next to the web build; `/usr2`
-   backed by IndexedDB. Note the file module is desktop-only today.
+   backed by IndexedDB.
 8. **The trusted interpreter** (see "A trusted interpreter"): freeze the host
    module maps at the latch; `Interp.createTrusted` and its narrowed handle;
    `file.mountHost`; stepping it inside `EndDrawing`; `env.modal`.  Then the
@@ -404,13 +398,22 @@ are still cheap to fix.
 
 ### Status
 
-Steps 1 through 5 are done, except the file picker (see "Step 5 notes"), which
-is deliberately last.
+Steps 1 through 7 are done, including raylib's loaders and `File*` functions
+on a zip disk (see "Step B notes").  Step 7, the web build, is written but has
+**not yet been compiled or run** (see "Step 7 notes").  Of step 8, only the
+freezing of host module maps is in.
 
 Steps 1 through 4 (`src/FileSystem.{h,cpp}`, `tests/fs_tests.cpp`,
 `src/FileModule.cpp`, the raylib binding files, `src/MoreIntrinsics.cpp`,
 `src/HttpModule.cpp`); step 5 (`src/HostPaths.{h,cpp}`, `src/UserDisks.{h,cpp}`,
-`src/main.cpp`, `assets/diskdrop.ms`).
+`src/main.cpp`, `assets/diskdrop.ms`); step 6 (`fs::ZipBackend` in
+`src/FileSystem.{h,cpp}`, `src/external/miniz/`, `src/UserDisks.cpp`); raylib
+on disks with no real files (`fs::LoaderPath`, `fs::StagedFile` and friends in
+`src/FileSystem.{h,cpp}`, `src/loadfile.{h,cpp}`, the raylib binding files,
+`assets/zipdisk_loaders.ms`); step 7 (`src/HostPaths.{h,cpp}`,
+`src/UserDisks.{h,cpp}`, `src/main.cpp`, `src/MoreIntrinsics.cpp`,
+`src/loadfile.{h,cpp}`, the host write hook in `src/FileSystem.{h,cpp}`,
+`CMakeLists.txt`).
 
 Step 2 had to pull the *routing* half of step 4 forward: moving Mini Micro's
 resource paths to `/hw/...` is impossible unless the raylib loaders understand
@@ -429,6 +432,327 @@ only after it.** They have to — a host application loads its own resources fro
 `/hw` during boot, before it latches. So the latch's only effect is to remove
 the fallback to the host file system for paths that name no mount. That is a
 smaller and much easier thing to reason about than two resolution modes.
+
+### Step 7 notes: the web build
+
+**Everything disk-related now compiles on web.** The `file` module, `userdisks`
+and `hostpaths` were `#ifndef PLATFORM_WEB` throughout; none of that was needed.
+Emscripten's in-memory file system (MEMFS) answers `stat`, `realpath`,
+`opendir`, `mkdir`, `rename` and `getcwd` like a POSIX one, so `RealDirBackend`,
+the resolver and the zip backend run unchanged over it. The platform
+differences are confined to `hostpaths` (where things live), a handful of lines
+in `userdisks` (what may be written or remembered), and the boot sequence in
+`main.cpp`. The web boot now does what the desktop one does: mount the payload,
+read `hostopts.txt`, mount the user disks.
+
+**The payload on web is `assets/` in the file package.** emscripten holds
+`main()` until a preloaded package is in MEMFS, so `/hw` and `/sys` mount from
+`assets/hw` and `assets/sys` exactly as on desktop. With no package (the
+fetch-each-file development mode) there is no payload to mount, but
+`hostopts.txt` and any disk image it names are still fetched.
+
+**Disk images: `usrImage` and `usr2Image` in `hostopts.txt`.** Each names a zip
+archive, relative to the payload directory, to mount read-only as `/usr` or
+`/usr2` when nothing else is. They are read whole and mounted with
+`ZipBackend::FromBytes`. On web the file comes from the package if it is there,
+and otherwise is fetched from the server beside it (`FetchFile` in
+`loadfile.cpp`), so a large disk need not be in the package. The fetch happens
+in `main()`, before the boot script exists, and waits through ASYNCIFY. These
+keys work on desktop too, and that is where they are tested: a host that ships
+a read-only disk wants the same thing on both. Precedence is
+`-usr`, then preferences, then `usrImage`, then `defaultDisk`, so a shipped image
+behaves like a default disk that the user's own choice replaces. A value that is
+absolute, contains `..`, or has a `:` is ignored, with a log line.
+
+To ship an image beside the package rather than in it, leave it out of the
+folder given to `package-web.sh` and serve it at `assets/<name>` next to the
+page.
+
+**Persistent storage is the app data directory, in IndexedDB.** On web,
+`hostpaths::AppDataDir()` is `/appdata/<appId>`, a MEMFS directory with
+emscripten's IDBFS mounted on it (`-lidbfs.js`). IDBFS names its database after
+the mount point, which is why the appId is in the path: two applications on one
+origin get separate storage. The first call mounts it and waits for
+`FS.syncfs(true)` to load the last session's contents, so nothing reads the
+directory before it holds them. An application that never asks for its data
+directory never opens IndexedDB. If the browser refuses storage (some private
+modes do), the directory still exists for the session and the console says so.
+
+That made a separate IndexedDB backend unnecessary. A disk in browser storage
+is a `RealDirBackend` over a directory that happens to be IDBFS, so
+`file.mountAppData("usr2", "saves")` is how a web application gets a persistent
+disk, with nothing web-specific in the script. `defaultDisk` lives there too,
+since `DocumentsDir()` on web is the app data directory. Which mount name gets
+storage is the host's choice, made in its boot script or `hostopts.txt`, not a
+new key.
+
+**Saving to IndexedDB is per mutation, through a new fs hook.**
+`fs::SetHostWriteHook` takes a function called after every successful change a
+backend makes to the host file system: a file written, a directory made, an
+entry deleted or renamed, an archive saved. On web the hook calls
+`FS.syncfs(false)`; on desktop there is no hook. `fs_tests` covers when it
+fires. `FS.syncfs` is asynchronous, and two at once is an error, so
+`hostpaths_sync_storage` runs at most one. A request that arrives while one is
+running marks a follow-up as pending, which the running one starts when it
+finishes, so every change is followed by a sync that *starts after it*. Requests
+during a sync share one follow-up, and there is no deliberate delay. A tab
+closed mid-sync loses that sync's changes. IndexedDB itself stays consistent,
+since each sync is a transaction.
+
+One wrinkle: `HostPathForWrite` hands raylib a real path to write *later*
+(`SaveFileText`, `ExportImage` and so on on a real disk), so it cannot note the
+write when it happens. Instead it marks the hook pending, and the main loop
+calls `fs::FlushDeferredHostWrite()` at the top of every tick, by which time the
+write is done. That is the one case with up to a frame's delay.
+
+**What a user disk means on web:**
+
+- **No preferences.** Nothing a web user can mount outlives the page: a dropped
+  file is gone on reload. So `PrefsPath()` is empty, `MountHostPath` never
+  remembers, and nothing on web ever reads or writes a prefs file.
+- **Drops** reach raylib the way they do on desktop: emscripten's GLFW copies
+  the dropped files into MEMFS and reports those paths, and
+  `userdisks::PollDroppedFiles` now runs on web. A dropped zip archive mounts
+  **read-only**, since writes to the in-memory copy would vanish on reload
+  without the user ever being told. A dropped folder arrives as nothing
+  mountable. Emscripten's GLFW is not known to set the cursor position from the
+  drop, so `file.dropPosition` may be the last place the mouse moved.
+- **`mountAppData`** is the persistent route, as above.
+
+**`import` and `run` once sandboxed go through `fs` on every platform.** The web
+`import` was fetch over `MS_IMPORT_PATH` only. Now, once sandboxed, it searches
+`env.importPaths` with `fs::ReadText`, the same function (`FindVirtualModule`)
+the desktop uses, synchronously and with no request. Before the latch it
+fetches as it always did. `run(path)` was the item left over from step B. Once
+sandboxed it now resolves its argument as a virtual path and reads it through
+`fs` on both platforms (`RunSandboxed`), supplying `.ms` if missing as the web
+build always did. `MS_SCRIPT_DIR` becomes the script's virtual directory.
+Unsandboxed, both platforms behave as before.
+
+**And no network once sandboxed.** The web loader callbacks fall back to
+`fetch` for a file that is not in MEMFS and not in a package. Once sandboxed
+they no longer do: every disk is in MEMFS or in memory, so such a path is simply
+absent, and turning it into a request would let a script probe the server with
+paths of its choosing.
+
+Verified (desktop): a payload with `usrImage` and `usr2Image` mounts both
+read-only; `-usr` takes precedence; a `..` value is refused; once sandboxed,
+`import` of a module on the image disk and on `/sys`, and `run` of a script on
+the image (which itself sees the imported module), work. `fs_tests` 264/264,
+`handle_tests` 32/32, `plugin_events_tests` 23/23, and the window-free part of
+`zipdisk_loaders.ms` 44/44.
+
+**Not verified: any of it on web.** There was no emsdk in this session, so the
+web build was not compiled. Web-only code to check first:
+
+- `hostpaths_mount_storage` / `hostpaths_sync_storage` (`EM_ASYNC_JS`/`EM_JS`
+  in `src/HostPaths.cpp`), and whether IDBFS is reachable from them;
+- `-lidbfs.js` in `CMakeLists.txt`;
+- `FetchFile` in `src/loadfile.cpp`;
+- `LoadHostOptions` reading through `LoadFileText` on web, and the boot order in
+  `main.cpp` with ASYNCIFY waits before `emscripten_set_main_loop`;
+- drops on web (that emscripten's GLFW delivers MEMFS paths, and the drop
+  position);
+- the sandboxed branches of the web `import` and `run`.
+
+### Step B notes: raylib on a disk with no real files
+
+The plan said "fall back to the `*FromMemory` loaders." Reading raylib showed
+a cheaper route that covers more: nearly every loader we bind reads its file
+through `LoadFileData` or `LoadFileText`, and raylib lets the host replace
+those two with callbacks. So there is one mechanism, not one per loader.
+
+**Marked paths.** `fs::LoaderPath` is `HostPath` for call sites whose raylib
+function reads only through those two. Where there is a real file it returns
+the real path, as before. Where there is not, it returns `"/\x01vfs"` plus the
+canonical virtual path. The host's callbacks (`src/loadfile.cpp`, now on every
+platform rather than only web) recognize the prefix and read through `fs`.
+
+The prefix is shaped for raylib, not for us:
+
+- it starts with `/`, so `GetDirectoryPath` and `TakeScreenshot` take it for an
+  absolute path rather than prefixing `./` or the working directory;
+- the control character means no real path begins with it;
+- what follows is a virtual path, so a reference a loader builds from it is
+  marked too. A glTF buffer, a glTF or BMFont image, or an IQM/m3d include all
+  become `/\x01vfs/usr/models/../tex/a.png`. The callback folds that lexically,
+  even before the latch, and resolves it like any other virtual path.
+
+`HostPath` is unchanged and still real-only, deliberately. A call site that was
+never audited fails closed, instead of handing a marked path to something that
+will `fopen`, `stat`, `mkdir` or `rename` it on the host.
+
+**Loaders that follow references were a hole on real disks too, and the
+callbacks close it.** Sandboxed, a glTF in `/usr` with a buffer URI of
+`../../../../etc/passwd` used to have raylib read that file, because raylib
+joins the URI onto the real path it was given after the resolver is done. The
+same goes for BMFont pages, OBJ textures and m3d includes. So once sandboxed,
+the callbacks accept an unmarked path only if it canonicalizes to somewhere
+inside a mounted real directory (`fs::IsContainedHostPath`, the same `realpath`
+containment check `RealDirBackend` uses). Everything raylib loads through those
+two functions is therefore on a disk, whoever built the path.
+
+**Script callbacks are chained, not replaced.** `SetLoadFileDataCallback` and
+`SetLoadFileTextCallback` from script now install behind the host's callback
+(`SetScriptLoad*Hook`). The rules:
+
+- a marked path never reaches the script's callback;
+- once sandboxed, nothing does, since it would be handed a real path, and it
+  can only have been installed before the latch;
+- setting it to null, or `ResetRaylibCallbackBridge`, restores the host's
+  callback, not raylib's default;
+- with no script callback, an unmarked path gets raylib's own behavior: on
+  desktop the host callback steps aside for one call, and on web it does the
+  in-memory-package-then-`fetch` read it always did.
+
+The save callbacks are untouched.
+
+**Writes are staged, not marked.** Raylib's writers do not reliably go through
+`SaveFileData`: BMP, TGA, JPG and QOA open the file themselves. A marked path
+handed to `fopen("wb")` would name a host file relative to the process's real
+working directory. So a destination with no real file gets
+`fs::StagedFile::OpenForWrite` instead:
+
+- raylib writes into a private temporary directory, under the destination's
+  own file name, since formats and `*AsCode` identifiers are chosen from it;
+- `Commit` copies the result into the mount through `fs`, then the temporary
+  is removed.
+
+This covers `SaveFileData`, `SaveFileText`, `ExportDataAsCode`, `ExportImage`,
+`ExportImageAsCode`, `ExportWave`, `ExportMesh`, `ExportMeshAsCode`,
+`ExportAutomationEventList` and `TakeScreenshot`. On a real disk it is the real
+path and `Commit` is a no-op. The same class stages *reads* for the two
+loaders that `fopen` by themselves and follow no references:
+`LoadAutomationEventList` and `LoadMaterials`.
+
+**Music is the one `*FromMemory` case.** raylib's music decoders open the file
+themselves and keep reading while the music plays. On a disk with no real file
+the binding therefore reads the bytes, calls `LoadMusicStreamFromMemory`, and
+keeps the buffer alive. `KeepMusicMemory`/`ReleaseMusicMemory` in
+`RaylibTypes.cpp`, keyed by `ctxData`, free it on both unload paths: the
+explicit `UnloadMusicStream` and auto-unload. On a real disk, music still
+streams from the file.
+
+**The `File*`/`Directory*` family goes through `fs`** when a path has no real
+file. These stat, rename and remove, so no kind of path trick helps them:
+
+- `FileExists` (true for a directory, as raylib's is), `DirectoryExists`,
+  `IsPathFile`, `IsPathDirectory`, `GetFileLength`, `GetFileModTime` (fs's
+  local-time date, parsed back), `IsFileHidden` (leading dot);
+- `FileRename`, `FileRemove`, `FileCopy` and `FileMove` (both creating missing
+  destination directories, as raylib's do), `MakeDirectory` (with parents),
+  `FileTextReplace`, `FileTextFindIndex` (a byte index, as raylib's is);
+- unsandboxed `LoadDirectoryFiles`/`GetDirectoryFileCount` on such a disk list
+  through `fs`, as they already did when sandboxed.
+
+A rename or copy with one end on a real disk and one not also goes through
+`fs::MoveOrCopy`. Each of these is reached only after `HostPath` has declined,
+so behavior on real files is raylib's, unchanged.
+
+**The trace log was a real-path leak, now closed.** raylib's messages name
+files by the paths it was given. Through `SetTraceLogCallback` that put
+canonical host paths, home directory and all, into script, which breaks rule 5
+outright. So `SetTraceLogCallback` is refused once sandboxed, and a callback
+installed earlier stops receiving messages at the latch; they go to stderr
+instead. Before the latch, a marked path in a message is shown to the callback
+as its virtual path.
+
+Verified: `fs_tests` (now linking `loadfile.cpp`) covers marked-path reads,
+folding, chaining and unchaining script callbacks, `LoadImage` and `LoadWave`
+from a zip, sandboxed rejection of unmarked paths outside the mounts (including
+a `..` climb and a symlink), and staging for read and write.
+`assets/zipdisk_loaders.ms` runs the bindings end to end against a zip mounted
+with `-usr`. Its window-free part passes 44/44. Its window part (`LoadTexture`,
+`LoadFont`, `LoadFontEx`, `LoadShader`, `LoadSound`, `LoadMusicStream`) has not
+been run yet.
+
+Not covered, and documented rather than worked around:
+
+- **OBJ materials from a zip disk.** raylib's OBJ loader `chdir`s to the
+  model's directory, and tinyobj then `fopen`s the `.mtl` relative to it. With
+  a marked path the `chdir` fails, so the model loads with default materials.
+  The `.mtl` read itself bypasses the callbacks on any disk. Once sandboxed,
+  textures named inside a `.mtl` are still checked by the callbacks, but the
+  `.mtl` file is opened unchecked, relative to the process's real working
+  directory. That is a narrow read whose contents only shape material
+  parameters, but it is a read outside the resolver. Closing it means not
+  loading `.mtl` files when sandboxed, or patching raylib.
+- **Pre-latch script save callbacks** see the staging path, not the
+  destination, for a write to a disk with no real file. The staged result is
+  then whatever their callback wrote there.
+- A glTF or BMFont reference with a backslash is refused on a disk with no real
+  file, per rule 1, though it would work on a real one.
+
+### Step 6 notes
+
+**miniz** (3.0.2, vendored unmodified in `src/external/miniz/`) does the zip
+work.  It is one C file, reads and writes archives, and compiles for the web
+build as well.  raylib already carries `sinfl.h`/`sdefl.h`, but those are only
+the deflate codec; the archive format around it is where the bugs would be, and
+miniz has had years of other people finding them.
+
+**`fs::ZipBackend`** comes two ways.  `Open(hostPath)` is writable and is what a
+user disk uses; `FromBytes(data, length)` is read-only and copies the bytes, for
+an archive that arrived some other way (fetched next to a web build, or decoded
+out of another container).  `RealPath` always declines.
+
+The whole archive is held in memory, with an index from path to entry built at
+open.  **Every mutation saves immediately**, as planned: unchanged entries are
+copied into a new archive still compressed (`mz_zip_writer_add_from_zip_reader`),
+the change is applied, and the result goes to `<archive>.saving` beside the
+original, is `fsync`ed, and is then `rename`d over it.  The original is not
+touched until the new one is complete, so a failed save -- tested by putting a
+folder where the temporary file must go -- leaves the old archive byte for byte
+and the in-memory disk unchanged.  Saving through a temporary file in the
+*same* directory is what makes the rename atomic; one in the system temp
+directory could be on another volume.  The archive path is canonicalized at
+open, so a save replaces the archive rather than a symlink to it.
+
+**Implied folders are synthesized in the index, not written at open.**  Mini
+Micro 1's `CreateImpliedFolders` rewrites the archive the moment it is mounted;
+we leave a mounted disk alone until something actually writes to it.  The
+first save then gives each implied folder a real entry.  It has to happen at
+some point: otherwise deleting or moving the last file out of an implied folder
+would make the folder itself vanish, which no real directory does.
+
+**Entry names are untrusted.**  A name that is absolute, contains `.` or `..`
+components, has empty components, or uses `\` is left out of the index, so no
+path can reach it.  The resolver already guarantees that a mount-relative path
+is clean, and the backend never builds a host path from an entry name, so this
+is the zip form of rule 2 rather than a second line of defense.  Those entries
+are still copied through a save unchanged: mounting a disk must never destroy
+data in it, even data we will not show.
+
+Semantics follow the real-directory backend rather than Mini Micro 1's
+`ZipDisk` wherever the two differ, so that a program cannot tell which kind of
+disk it is on:
+
+- Deleting a non-empty folder fails.  (`ZipDisk` deleted recursively.)
+- Writing a file or making a folder requires the parent folder to exist.
+- Renaming onto an existing name fails; `MoveOrCopy` already deletes the
+  destination first when asked to overwrite.  A folder cannot be moved into
+  itself.
+
+A folder rename has to decompress and re-add each entry under it, since miniz
+cannot rename an entry while copying it.  Timestamps and comments come along.
+
+**Mounting:** `userdisks::MountHostPath` now takes either a folder or a file.
+A file is a disk if it starts with a zip signature -- `PK\3\4`, or `PK\5\6`
+for an empty archive -- whatever its extension, so a `.minidisk`, a `.zip`, or
+anything else works.  Preferences, drag and drop, and `-usr`/`-usr2` all go
+through that function, so all of them accept disk files with no other change.
+The default disk created on first run is still a folder.
+
+**Tests** (`fs_tests`): implied folders, unreachable entries and their
+survival across saves, write/overwrite/makedir/rename/delete and their refusals,
+a cross-mount copy, a write through `OpenFile`, the failed save, an archive
+built by Info-ZIP's `zip -D` (skipped if there is no `zip` command), and the
+read-only in-memory variant.  `fs_tests` now puts its scratch directory under
+`$TMPDIR` when set, so it also runs in a sandboxed shell.
+
+Not yet tested: a Windows build (the save uses `MoveFileExA` with
+`MOVEFILE_REPLACE_EXISTING` there), and the web build, which could not be
+compiled in this session.
 
 ### Step 5 notes
 
@@ -456,6 +780,8 @@ defaultDisk=Mini Micro
 under `~/Documents` and mount as `/usr` on first run. It ships beside `hw/` and
 `sys/`, is read once at boot before any script runs, and is absent for stock
 raylib-miniscript and Soda — which therefore get no app identity and no disk.
+(Step 7 added `usrImage` and `usr2Image`, read-only disk images shipped in the
+payload; see "Step 7 notes".)
 
 One deliberate divergence from Mini Micro 1: when the remembered `/usr` is gone,
 MS1 creates a fresh disk at that path. We fall back to the default disk instead.
@@ -532,14 +858,6 @@ rejected.
 window to mount it as `/usr`, on the right half for `/usr2`; `U` and `I`
 unmount.
 
-Still to do here: the native picker. tinyfiledialogs is still the plan, and the
-reason it is tolerable despite Mini Micro 1's Linux crash history is that it
-shells out — `osascript` on macOS, `zenity`/`kdialog` on Linux — so a toolkit
-crash kills a helper process, not us. Windows uses in-process `comdlg32`. It
-blocks the main loop while open (so did MS1), and on a machine with no dialog
-helper installed there is simply no dialog, which is why drag and drop needs to
-remain a first-class route rather than a convenience.
-
 ### Step 4 notes
 
 **The reject list turned out to be much longer than this document assumed.**
@@ -607,9 +925,9 @@ Three things follow, all deliberate:
 Reading through `fs` also means a `.minidisk` mounted as `/usr` will be
 importable the day the zip backend lands, with nothing here to change.
 
-Only the desktop `import` is dual-pathed; the web one still uses fetch over
-`MS_IMPORT_PATH`, which is fine while the file module is desktop-only, and
-becomes step 7's problem.
+Only the desktop `import` was dual-pathed at first; the web one used fetch over
+`MS_IMPORT_PATH`.  Step 7 gave it the same sandboxed branch (see "Step 7
+notes").
 
 `http.post` is restricted to `http` and `https` by allow-list, and this applies
 whether or not the sandbox has latched — a network call is named for its
@@ -617,11 +935,12 @@ protocol, and there was never a reason for it to open a `file:` URL.
 
 ### Still outstanding
 
-- The `*FromMemory` fallback for backends that decline `RealPath`. Deferred to
-  step 6 deliberately: every backend today is a real directory, so there is
-  nothing to exercise it against, and it is needed exactly when the zip backend
-  lands. Until then a zip mount would simply fail to load through raylib.
-- The native file picker (step 5); see the step 5 notes.
+- The window part of `assets/zipdisk_loaders.ms` (textures, fonts, shaders,
+  sounds, music from a zip disk) has not been run; see "Step B notes".
+- OBJ `.mtl` files are opened by tinyobj directly, bypassing the resolver; see
+  "Step B notes".
+- The web build (step 7) has not been compiled or run; see "Step 7 notes" for
+  what to check first.
 - Drag and drop is verified to compile and run, but the drop itself has only
   been exercised by hand — `assets/diskdrop.ms` is the way to do that.
 

@@ -7,8 +7,6 @@
 //  them, and paths are bytes.
 //
 
-#ifndef PLATFORM_WEB
-
 #include "HostPaths.h"
 
 #include <stdio.h>
@@ -23,6 +21,10 @@
 	#include <direct.h>
 	#define PATHSEP '\\'
 	#define mkdir(p, m) _mkdir(p)
+#elif defined(PLATFORM_WEB)
+	#include <emscripten.h>
+	#include <unistd.h>
+	#define PATHSEP '/'
 #else
 	#include <pwd.h>
 	#include <unistd.h>
@@ -63,6 +65,8 @@ const String& AppId() { return appIdStorage(); }
 // Helpers
 //--------------------------------------------------------------------------------
 
+#ifndef PLATFORM_WEB    // the web build names its directories outright
+
 static std::string Join(const std::string& base, const std::string& leaf) {
 	if (base.empty()) return leaf;
 	if (leaf.empty()) return base;
@@ -74,6 +78,8 @@ static std::string EnvOrEmpty(const char* name) {
 	const char* v = getenv(name);
 	return (v != nullptr && *v != '\0') ? std::string(v) : std::string();
 }
+
+#endif
 
 bool IsDirectory(const String& path) {
 	struct stat st;
@@ -107,10 +113,99 @@ bool EnsureDir(const String& path) {
 			if ((st.st_mode & S_IFMT) != S_IFDIR) return false;   // a file is in the way
 		} else if (mkdir(sofar.c_str(), 0755) != 0) {
 			return false;
+		} else if (HostWriteHook() != nullptr) {
+			HostWriteHook()();
 		}
 	}
 	return true;
 }
+
+//--------------------------------------------------------------------------------
+// Web: browser storage
+//--------------------------------------------------------------------------------
+
+#ifdef PLATFORM_WEB
+
+// Make `path` in the in-memory file system, mount IDBFS on it, and wait for
+// IndexedDB's copy to be loaded into it.  Returns 2 if the directory is backed
+// by browser storage, 1 if it exists but will last only this session (IDBFS
+// not linked in, or the browser refused storage), 0 if it could not be made.
+// IDBFS names its database after the mount point, which is why the appId is
+// in the path: two applications on one origin get two databases.
+EM_ASYNC_JS(int, hostpaths_mount_storage, (const char* pathPtr), {
+	const path = UTF8ToString(pathPtr);
+	try { FS.mkdirTree(path); }
+	catch (e) { console.warn(`[hostpaths] could not create ${path}: ${e}`); return 0; }
+	const idbfs = (typeof IDBFS !== 'undefined') ? IDBFS
+	            : (FS.filesystems ? FS.filesystems.IDBFS : undefined);
+	if (!idbfs) {
+		console.warn('[hostpaths] IDBFS is not linked in; app data lasts only this session');
+		return 1;
+	}
+	try { FS.mount(idbfs, {}, path); }
+	catch (e) { console.warn(`[hostpaths] could not mount browser storage: ${e}`); return 1; }
+	const err = await new Promise((resolve) => FS.syncfs(true, resolve));
+	if (err) {
+		console.warn(`[hostpaths] browser storage unavailable (${err}); app data lasts only this session`);
+		try { FS.unmount(path); FS.mkdirTree(path); } catch (e) {}
+		return 1;
+	}
+	Module.hostpathsStorageMounted = true;
+	return 2;
+});
+
+// Copy the in-memory file system out to IndexedDB.
+//
+// FS.syncfs is asynchronous, and two at once is an error (emscripten warns,
+// and they can interleave), so at most one runs at a time.  A request that
+// arrives while one is running marks another as pending, and the running one
+// starts it when it finishes; any number of requests in that window share the
+// one follow-up.  Every change is therefore followed by a sync that *starts*
+// after it, which is the guarantee that matters -- and there is no deliberate
+// delay: the first request after a quiet spell syncs at once.
+//
+// What this cannot do is finish before the page goes away.  A tab closed in
+// the middle of a sync loses that sync's changes; IndexedDB itself stays
+// consistent, since each sync is a transaction.
+EM_JS(void, hostpaths_sync_storage, (), {
+	if (!Module.hostpathsStorageMounted) return;
+	if (Module.hostpathsSyncBusy) { Module.hostpathsSyncPending = true; return; }
+	const run = () => {
+		Module.hostpathsSyncBusy = true;
+		Module.hostpathsSyncPending = false;
+		FS.syncfs(false, (err) => {
+			if (err) console.warn(`[hostpaths] could not save to browser storage: ${err}`);
+			Module.hostpathsSyncBusy = false;
+			if (Module.hostpathsSyncPending) run();
+		});
+	};
+	run();
+});
+
+static void SyncStorage() { hostpaths_sync_storage(); }
+
+void (*HostWriteHook())() { return &SyncStorage; }
+
+String HomeDir() { return String(); }
+
+String AppDataDir() {
+	static int state = -1;    // -1 not yet asked; else hostpaths_mount_storage's answer
+	std::string dir = std::string("/appdata/") + AppId().c_str();
+	if (state < 0) {
+		state = hostpaths_mount_storage(dir.c_str());
+		if (state == 2) fprintf(stderr, "[hostpaths] app data in browser storage at %s\n", dir.c_str());
+	}
+	if (state == 0) return String();
+	return String(dir.c_str());
+}
+
+String PrefsPath() { return String(); }
+
+String DocumentsDir() { return AppDataDir(); }
+
+#else // desktop
+
+void (*HostWriteHook())() { return nullptr; }
 
 //--------------------------------------------------------------------------------
 // The directories themselves
@@ -213,6 +308,6 @@ String DocumentsDir() {
 	return String(home.c_str());
 }
 
-} // namespace hostpaths
+#endif // PLATFORM_WEB
 
-#endif // !PLATFORM_WEB
+} // namespace hostpaths

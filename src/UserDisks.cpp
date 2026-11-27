@@ -5,11 +5,10 @@
 //  See UserDisks.h.
 //
 
-#ifndef PLATFORM_WEB
-
 #include "UserDisks.h"
 #include "HostPaths.h"
 #include "FileSystem.h"
+#include "loadfile.h"
 #include "raylib.h"
 
 #include <stdarg.h>
@@ -36,6 +35,9 @@ namespace userdisks {
 
 static Args& args() { static Args a; return a; }
 static String& defaultDiskName() { static String s; return s; }
+static String& usrImage() { static String s; return s; }
+static String& usr2Image() { static String s; return s; }
+static String& payloadDirStorage() { static String s; return s; }
 static std::vector<DroppedFile>& dropQueue() { static std::vector<DroppedFile> q; return q; }
 static float dropX = 0.0f;
 static float dropY = 0.0f;
@@ -70,14 +72,13 @@ static void TrimAscii(std::string& s) {
 // Deliberately minimal: one key=value per line, '#' comments, no escaping, no
 // quoting.  Values are host paths, which may contain anything except a newline
 // -- and a path with a newline in it is not worth a format for.
-static bool ReadKeyValueFile(const String& path, std::vector<KeyValue>& out) {
-	FILE* f = fopen(path.c_str(), "r");
-	if (f == nullptr) return false;
-	char line[2048];
-	while (fgets(line, sizeof(line), f) != nullptr) {
-		std::string s(line);
-		size_t hash = s.find('#');
-		if (hash == 0) continue;
+static void ParseKeyValues(const char* text, std::vector<KeyValue>& out) {
+	const char* p = text;
+	while (*p) {
+		const char* eol = strchr(p, '\n');
+		std::string s = eol ? std::string(p, (size_t)(eol - p)) : std::string(p);
+		p = eol ? eol + 1 : p + s.size();
+		if (!s.empty() && s[0] == '#') continue;
 		size_t eq = s.find('=');
 		if (eq == std::string::npos) continue;
 		KeyValue kv;
@@ -88,8 +89,50 @@ static bool ReadKeyValueFile(const String& path, std::vector<KeyValue>& out) {
 		if (kv.key.empty()) continue;
 		out.push_back(kv);
 	}
+}
+
+// The whole of a host file, malloc'd with a NUL after it; null if unreadable.
+static unsigned char* ReadWholeFile(const char* path, long* outLength) {
+	*outLength = 0;
+	FILE* f = fopen(path, "rb");
+	if (f == nullptr) return nullptr;
+	std::vector<unsigned char> buf;
+	unsigned char chunk[8192];
+	size_t n;
+	while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) buf.insert(buf.end(), chunk, chunk + n);
 	fclose(f);
+	unsigned char* data = (unsigned char*)malloc(buf.size() + 1);
+	if (data == nullptr) return nullptr;
+	if (!buf.empty()) memcpy(data, buf.data(), buf.size());
+	data[buf.size()] = '\0';
+	*outLength = (long)buf.size();
+	return data;
+}
+
+static bool ReadKeyValueFile(const String& path, std::vector<KeyValue>& out) {
+	long length;
+	unsigned char* text = ReadWholeFile(path.c_str(), &length);
+	if (text == nullptr) return false;
+	ParseKeyValues((const char*)text, out);
+	free(text);
 	return true;
+}
+
+// A file from the app payload, malloc'd with a NUL after it; null if absent.
+// On desktop the payload is a host directory.  On web it is the file package
+// in the in-memory file system if one is loaded, and otherwise -- or for a
+// file deliberately left out of the package, like a large disk image -- the
+// server the page came from.
+static unsigned char* ReadPayloadFile(const String& path, long* outLength) {
+#ifdef PLATFORM_WEB
+	int size = 0;
+	unsigned char* data = ReadMemFile(path.c_str(), &size);
+	if (data == nullptr) data = FetchFile(path.c_str(), &size);
+	*outLength = size;
+	return data;
+#else
+	return ReadWholeFile(path.c_str(), outLength);
+#endif
 }
 
 static std::string Lookup(const std::vector<KeyValue>& kvs, const char* key) {
@@ -106,9 +149,8 @@ static std::string Lookup(const std::vector<KeyValue>& kvs, const char* key) {
 // Two keys, "usr" and "usr2", each the host path of what is mounted there.
 // Written when the user mounts something and removed when they unmount it, so
 // the file is a record of the user's standing choice rather than a log of every
-// disk that was ever in the drive.  That is Mini Micro 1's behavior, from
-// DiskManager.cs, and it is what makes "unmount, quit, relaunch" mean what a
-// user expects.
+// disk that was ever in the drive.  That is what makes "unmount, quit,
+// relaunch" mean what a user expects.
 
 static std::vector<KeyValue>& prefs() {
 	static std::vector<KeyValue> p;
@@ -205,11 +247,43 @@ Args ParseArgs(int argc, char* argv[]) {
 
 void SetArgs(const Args& a) { args() = a; }
 
+// An image path from hostopts.txt: relative to the payload directory, and
+// inside it.  This comes from the payload, not from script, so it is a typo
+// check rather than a security boundary.
+static bool IsPayloadRelative(const std::string& p) {
+	if (p.empty() || p[0] == '/' || p[0] == '\\') return false;
+	if (p.find(':') != std::string::npos) return false;     // a drive letter or a URL
+	if (p == ".." || p.compare(0, 3, "../") == 0 || p.find("/../") != std::string::npos
+			|| (p.size() >= 3 && p.compare(p.size() - 3, 3, "/..") == 0)) return false;
+	return true;
+}
+
+static void SetImageOption(const std::vector<KeyValue>& opts, const char* key, String& out) {
+	std::string v = Lookup(opts, key);
+	if (v.empty()) return;
+	if (!IsPayloadRelative(v)) {
+		Log("ignoring %s=%s: must be a path inside the payload directory", key, v.c_str());
+		return;
+	}
+	out = String(v.c_str());
+}
+
 void LoadHostOptions(const String& payloadDir) {
 	if (payloadDir.empty()) return;
+	payloadDirStorage() = payloadDir;
 	std::string path = std::string(payloadDir.c_str()) + PATHSEP + "hostopts.txt";
 	std::vector<KeyValue> opts;
+#ifdef PLATFORM_WEB
+	// From the file package if there is one, else fetched.  raylib's loader
+	// rather than ReadPayloadFile: it already knows not to fetch when a package
+	// is loaded, and a missing hostopts.txt is the normal case.
+	char* text = LoadFileText(path.c_str());
+	if (text == nullptr) return;   // no file: nothing to say
+	ParseKeyValues(text, opts);
+	UnloadFileText(text);
+#else
 	if (!ReadKeyValueFile(String(path.c_str()), opts)) return;   // no file: nothing to say
+#endif
 
 	std::string appId = Lookup(opts, "appId");
 	if (!appId.empty()) hostpaths::SetAppId(String(appId.c_str()));
@@ -217,8 +291,13 @@ void LoadHostOptions(const String& payloadDir) {
 	std::string disk = Lookup(opts, "defaultDisk");
 	if (!disk.empty()) defaultDiskName() = String(disk.c_str());
 
-	Log("host options: appId=%s defaultDisk=%s",
-		hostpaths::AppId().c_str(), disk.empty() ? "(none)" : disk.c_str());
+	SetImageOption(opts, "usrImage", usrImage());
+	SetImageOption(opts, "usr2Image", usr2Image());
+
+	Log("host options: appId=%s defaultDisk=%s usrImage=%s usr2Image=%s",
+		hostpaths::AppId().c_str(), disk.empty() ? "(none)" : disk.c_str(),
+		usrImage().empty() ? "(none)" : usrImage().c_str(),
+		usr2Image().empty() ? "(none)" : usr2Image().c_str());
 }
 
 //--------------------------------------------------------------------------------
@@ -247,14 +326,26 @@ bool MountHostPath(const String& mountName, const String& hostPath, bool remembe
 		return false;
 	}
 
-	if (!hostpaths::IsDirectory(hostPath)) {
-		// A .minidisk archive lands here once the zip backend exists (step 6 of
-		// notes/SANDBOXING.md); until then a file is simply not a disk.
-		Log("%s is not a folder, and disk files are not supported yet", hostPath.c_str());
+	// A folder is a disk; so is a zip archive, recognized by its signature
+	// rather than its extension, so a disk file may be named anything.  Both
+	// are writable -- except an archive on web, which can only be a dropped
+	// file's in-memory copy: saving to that would look like it worked and be
+	// gone on reload.  Anything else is simply not a disk.
+#ifdef PLATFORM_WEB
+	const bool archiveWritable = false;
+	remember = false;    // nothing here outlives the page; see HostPaths.h
+#else
+	const bool archiveWritable = true;
+#endif
+	fs::Backend* backend = nullptr;
+	if (hostpaths::IsDirectory(hostPath)) {
+		backend = fs::RealDirBackend::Open(hostPath, /*writable*/ true);
+	} else if (fs::ZipBackend::LooksLikeZip(hostPath)) {
+		backend = fs::ZipBackend::Open(hostPath, archiveWritable);
+	} else {
+		Log("%s is neither a folder nor a zip archive", hostPath.c_str());
 		return false;
 	}
-
-	fs::Backend* backend = fs::RealDirBackend::Open(hostPath, /*writable*/ true);
 	if (backend == nullptr) {
 		Log("could not open %s", hostPath.c_str());
 		return false;
@@ -323,6 +414,30 @@ bool UnmountUserDisk(const String& mountName) {
 // Boot
 //--------------------------------------------------------------------------------
 
+// A disk image the host ships in its payload, mounted read-only.  Read whole
+// and mounted from memory, which is what lets the same code serve the web,
+// where it may have come over the network.  Not remembered: it is the host's
+// default, not the user's choice.
+static bool MountPayloadImage(const String& mountName, const String& relPath) {
+	if (relPath.empty()) return false;
+	std::string path = std::string(payloadDirStorage().c_str()) + PATHSEP + relPath.c_str();
+	long length = 0;
+	unsigned char* data = ReadPayloadFile(String(path.c_str()), &length);
+	if (data == nullptr) {
+		Log("disk image %s not found", path.c_str());
+		return false;
+	}
+	fs::Backend* backend = fs::ZipBackend::FromBytes(data, length);   // keeps its own copy
+	free(data);
+	if (backend == nullptr) {
+		Log("%s is not a zip archive", path.c_str());
+		return false;
+	}
+	fs::Mount(mountName, backend);
+	Log("mounted /%s from disk image %s (read-only)", mountName.c_str(), path.c_str());
+	return true;
+}
+
 static bool MountDefaultDisk() {
 	const String& name = defaultDiskName();
 	if (name.empty()) return false;    // host did not ask for one
@@ -338,8 +453,8 @@ static bool MountDefaultDisk() {
 	}
 	if (!existed) Log("created a new user disk at %s", full.c_str());
 
-	// Step 6 replaces this folder with a user.minidisk archive in the same
-	// place; MountHostPath's sniffing is what will make that a one-line change.
+	// Always a folder.  MountHostPath would accept an archive here just as
+	// well, should a host ever want its default disk to be a single file.
 	return MountHostPath("usr", String(full.c_str()), /*remember*/ false);
 }
 
@@ -353,22 +468,24 @@ void MountAtBoot() {
 		String remembered = GetPref("usr");
 		if (!remembered.empty() && !MountHostPath("usr", remembered, /*remember*/ false)) {
 			// The remembered disk is gone: an ejected volume, a deleted folder,
-			// a renamed one.  Mini Micro 1 creates a fresh disk at that path;
-			// we deliberately do not, because doing so either fails confusingly
-			// or leaves a stray disk on a drive the user will remount later.
-			// Falling back to the default disk keeps the machine usable.
+			// a renamed one.  We deliberately do not create a fresh disk at that
+			// path, because doing so either fails confusingly or leaves a stray
+			// disk on a drive the user will remount later.  Falling back to the
+			// default disk keeps the machine usable.
 			Log("remembered /usr (%s) is gone; falling back to the default disk",
 				remembered.c_str());
 		}
+		if (fs::MountedBackend("usr") == nullptr) MountPayloadImage("usr", usrImage());
 		if (fs::MountedBackend("usr") == nullptr) MountDefaultDisk();
 	}
 
-	// /usr2: no default.  A second disk is something the user asked for, and an
-	// empty second drive is the normal state.
+	// /usr2: no default disk.  A second disk is something the user asked for,
+	// or the host shipped, and an empty second drive is the normal state.
 	String usr2 = args().usr2Path.empty() ? GetPref("usr2") : args().usr2Path;
 	if (!usr2.empty() && !MountHostPath("usr2", usr2, /*remember*/ false)) {
 		Log("/usr2 (%s) could not be mounted", usr2.c_str());
 	}
+	if (fs::MountedBackend("usr2") == nullptr) MountPayloadImage("usr2", usr2Image());
 }
 
 //--------------------------------------------------------------------------------
@@ -380,13 +497,15 @@ void PollDroppedFiles() {
 	// the script opens a window.
 	if (!IsWindowReady() || !IsFileDropped()) return;
 
-	// Every GLFW backend sets the cursor position from the drop before
+	// Every desktop GLFW backend sets the cursor position from the drop before
 	// delivering the file list -- performDragOperation on macOS, DragQueryPoint
 	// under WM_DROPFILES on Windows, XdndPosition on X11 -- so this is the drop
-	// point, not wherever the mouse happened to be last.  It is also all the
-	// context a drop carries: no modifier state reaches a window that has not
-	// been receiving key events, which is the case throughout a drag from
-	// another application.
+	// point, not wherever the mouse happened to be last.  (Emscripten's GLFW
+	// is not known to, so on web this may be the last position the page saw
+	// the mouse move to, which during a drag can be stale.)  It is also all the context
+	// a drop carries: no modifier state reaches a window that has not been
+	// receiving key events, which is the case throughout a drag from another
+	// application.
 	Vector2 pos = GetMousePosition();
 	dropX = pos.x;
 	dropY = pos.y;
@@ -425,5 +544,3 @@ bool MountDropped(int index, const String& mountName) {
 }
 
 } // namespace userdisks
-
-#endif // !PLATFORM_WEB

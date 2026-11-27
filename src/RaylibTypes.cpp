@@ -1,5 +1,6 @@
 #include "RaylibTypes.h"
 #include "rlgl.h"
+#include <unordered_map>
 #include <vector>
 
 // Resource allocation counters
@@ -132,6 +133,29 @@ bool ResourceKindSupportsAutoUnload(ResourceKind kind) {
 	}
 }
 
+//--------------------------------------------------------------------------------
+// Memory behind music loaded from bytes
+//--------------------------------------------------------------------------------
+
+// Music loaded with LoadMusicStreamFromMemory decodes from the caller's buffer
+// for as long as it plays, so the buffer must outlive it.  Keyed by ctxData,
+// which is unique to each loaded Music.
+static std::unordered_map<void*, unsigned char*>& musicMemory() {
+	static std::unordered_map<void*, unsigned char*> m;
+	return m;
+}
+
+void KeepMusicMemory(const Music& music, unsigned char* bytes) {
+	musicMemory()[music.ctxData] = bytes;
+}
+
+void ReleaseMusicMemory(const Music& music) {
+	auto it = musicMemory().find(music.ctxData);
+	if (it == musicMemory().end()) return;
+	MemFree(it->second);
+	musicMemory().erase(it);
+}
+
 // Unload one queued resource, if the context it came from is still the current
 // one, and free its box.
 static void UnloadPending(ResourceHeader* box) {
@@ -147,7 +171,7 @@ static void UnloadPending(ResourceHeader* box) {
 			case ResourceKind::Texture: UnloadTexture(RES(Texture)); rcTexture--; break;
 			case ResourceKind::Font: UnloadFont(RES(Font)); rcFont--; break;
 			case ResourceKind::Wave: UnloadWave(RES(Wave)); rcWave--; break;
-			case ResourceKind::Music: UnloadMusicStream(RES(Music)); rcMusic--; break;
+			case ResourceKind::Music: UnloadMusicStream(RES(Music)); ReleaseMusicMemory(RES(Music)); rcMusic--; break;
 			case ResourceKind::Sound:
 				if (box->soundAlias) UnloadSoundAlias(RES(Sound));
 				else UnloadSound(RES(Sound));

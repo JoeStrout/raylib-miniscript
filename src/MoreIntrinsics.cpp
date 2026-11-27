@@ -264,14 +264,14 @@ static String GetImportDir(int index) {
 
 // Import directories once sandboxed: the virtual paths in env.importPaths,
 // read from the *calling* VM's globals so that a child interpreter with its own
-// `env` map searches its own paths.  Mini Micro's default is
+// `env` map searches its own paths.  A typical setting is
 // [".", "/usr/lib", "/sys/lib"]; "." is the virtual working directory.
 //
 // Deliberately live, not frozen.  Freezing exists to stop a program naming a
 // host directory, and these cannot name one: they resolve through the mount
 // table like every other path, so the worst a program can do by rewriting them
-// is import from a disk it could already read.  Mini Micro 1 lets a program set
-// env.importPaths for exactly that reason, and `reset` puts them back.
+// is import from a disk it could already read.  A program may set
+// env.importPaths for exactly that reason.
 //
 // Nothing else is searched.  A sandboxed host that never sets env.importPaths
 // therefore cannot import at all -- which is the honest answer, since the boot
@@ -332,6 +332,20 @@ static Value ImportCompileError(String libname, Value compileErr) {
 	if (where.empty()) where = libname + ".ms";
 	String msg = String("in ") + where + ": " + compileErr.Message().ToString();
 	return ErrorTypes::CompilerError(msg, compileErr);
+}
+
+// The sandboxed search, the same on every platform: env.importPaths, read
+// through fs.  Every disk is synchronous to read (a host directory, the
+// in-memory file system on web, or a zip archive held in memory), so there is
+// nothing to wait for and no network involved even on web.
+static bool FindVirtualModule(Context& context, const String& libname, String& outSource) {
+	std::vector<String> dirs;
+	GetVirtualImportDirs(context, dirs);
+	for (size_t i = 0; i < dirs.size(); i++) {
+		String path = dirs[i] + "/" + libname + ".ms";
+		if (fs::ReadText(path, outSource)) return true;
+	}
+	return false;
 }
 
 #ifdef PLATFORM_WEB
@@ -502,6 +516,15 @@ static IntrinsicResult intrinsic_import(Context context, IntrinsicResult partial
 		return IntrinsicResult(ErrorTypes::FileError("import: argument must be library name, not path"));
 	}
 
+	// Once sandboxed, the disks and nothing else -- never a fetch.
+	if (fs::IsSandboxed()) {
+		String moduleSource;
+		if (!FindVirtualModule(context, libname, moduleSource)) {
+			return IntrinsicResult(ErrorTypes::FileError("import: library not found: " + libname));
+		}
+		return StartImportedModule(context, libname, moduleSource);
+	}
+
 	return SearchImportDirs(context, libname, 0);
 }
 
@@ -533,20 +556,11 @@ static IntrinsicResult intrinsic_import(Context context, IntrinsicResult partial
 
 	// Search env.importPaths once sandboxed, MS_IMPORT_PATH before that.  The
 	// sandboxed side reads through fs rather than raylib, so it sees virtual
-	// paths -- and will see a .minidisk mounted as /usr when the zip backend
-	// lands, without anything here changing.
+	// paths, on any kind of disk.
 	String moduleSource;
 	bool found = false;
 	if (fs::IsSandboxed()) {
-		std::vector<String> dirs;
-		GetVirtualImportDirs(context, dirs);
-		for (size_t i = 0; i < dirs.size(); i++) {
-			String path = dirs[i] + "/" + libname + ".ms";
-			if (fs::ReadText(path, moduleSource)) {
-				found = true;
-				break;
-			}
-		}
+		found = FindVirtualModule(context, libname, moduleSource);
 	} else {
 		for (int i = 0; ; i++) {
 			String dir = GetImportDir(i);
@@ -632,6 +646,24 @@ void RunScriptSource(Interpreter interpreter, String source) {
 // Run intrinsic
 //--------------------------------------------------------------------------------
 
+// Once sandboxed, `run` takes a virtual path, like every other path from
+// script, and reads it through fs; MS_SCRIPT_DIR becomes the script's virtual
+// directory.  (Nothing consults MS_SCRIPT_DIR for imports after the latch, but
+// it should not name a host directory either.)  The same on every platform,
+// and synchronous, so the web build needs no fetch for it -- including the
+// ".ms" the web build has always supplied when the path lacks one.
+static IntrinsicResult RunSandboxed(Context& context, String path) {
+	if (!path.EndsWith(".ms")) path += ".ms";
+	String virtualPath, source;
+	if (!fs::ResolvePath(path, virtualPath) || !fs::ReadText(virtualPath, source)) {
+		context.vm.RaiseRuntimeError("run: failed to load file: " + path);
+		return IntrinsicResult::Null;
+	}
+	UpdateScriptDir(virtualPath.c_str());
+	RunScriptSource(context.vm.GetInterpreter(), source);
+	return IntrinsicResult::Null;
+}
+
 #ifdef PLATFORM_WEB
 
 struct RunFetchData {
@@ -708,6 +740,7 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 		return IntrinsicResult::Null;
 	}
 	if (!path.EndsWith(".ms")) path += ".ms";
+	if (fs::IsSandboxed()) return RunSandboxed(context, path);
 
 	long fetchId = nextRunFetchId++;
 	RunFetchData& data = activeRunFetches[fetchId];
@@ -733,6 +766,7 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 		context.vm.RaiseRuntimeError("run: path required");
 		return IntrinsicResult::Null;
 	}
+	if (fs::IsSandboxed()) return RunSandboxed(context, path);
 
 	char* text = LoadFileText(path.c_str());
 	if (text == nullptr) {
@@ -864,7 +898,7 @@ void AddMoreIntrinsics() {
 
 	// Opt a raylib resource in to being unloaded automatically, once nothing
 	// refers to it any more, instead of by an explicit Unload* call.  Meant for
-	// wrapper classes (Soda, Mini Micro) that own what they load; plain raylib
+	// wrapper classes in a host library that own what they load; plain raylib
 	// code unloads by hand, as in C.  Returns the resource, so it can wrap the
 	// load call; or an error if it is not a loaded resource that can be flagged
 	// (supported: Image, Texture, Font, Wave, Music, Sound, AudioStream,

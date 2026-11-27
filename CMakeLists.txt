@@ -73,6 +73,7 @@ set(APP_SOURCES
     src/HostPaths.cpp
     src/UserDisks.cpp
     src/Profiler.cpp
+    src/external/miniz/miniz.c   # zip archives as disks (fs::ZipBackend)
 )
 
 # Create executable
@@ -159,6 +160,10 @@ if(EMSCRIPTEN)
         -sTOTAL_MEMORY=67108864
         -sSTACK_SIZE=5242880
         -sFORCE_FILESYSTEM=1
+        # IDBFS: emscripten's IndexedDB-backed file system, for the app data
+        # directory -- the only storage on web that survives a reload (see
+        # src/HostPaths.cpp).  Mounted only when a script first asks for it.
+        -lidbfs.js
         -sEXPORTED_RUNTIME_METHODS=FS_createPath,FS_createDataFile,addRunDependency,removeRunDependency
         -sEXPORTED_FUNCTIONS=['_main','_malloc']
         --pre-js ${CMAKE_SOURCE_DIR}/web/prevent-defaults.js
@@ -266,12 +271,16 @@ else()
     #
     # Not part of the default build; build it explicitly:
     #   cmake --build build --target fs_tests && ./build/fs_tests
-    # It links raylib only because RawData.cpp (which owns BinaryData) includes
-    # RaylibTypes.h; the file system layer itself has no raylib dependency.
+    # It links raylib because RawData.cpp (which owns BinaryData) includes
+    # RaylibTypes.h, and because it tests the host's raylib LoadFileData /
+    # LoadFileText callbacks (loadfile.cpp); FileSystem.cpp itself has no
+    # raylib dependency.
     #---------------------------------------------------------------------------
     add_executable(fs_tests EXCLUDE_FROM_ALL
         tests/fs_tests.cpp
         src/FileSystem.cpp
+        src/loadfile.cpp
+        src/external/miniz/miniz.c
         src/RawData.cpp
         src/RaylibTypes.cpp
         ${MINISCRIPT_SOURCES}
