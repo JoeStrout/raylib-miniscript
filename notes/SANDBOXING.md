@@ -190,6 +190,130 @@ script-reachable may replace or unmount them.
 
 Unmounting is safe to expose directly, for user disks.
 
+## A trusted interpreter
+
+A native picker satisfies the rule above, but it looks like the host OS rather
+than like the application.  An application that wants its own file browser --
+Mini Micro 2's disk slots, or a Soda-based tool with Open and Save dialogs --
+needs some MiniScript that can see the host file system while the rest stays
+sandboxed.  This section is how to have that without handing it to everyone.
+
+### Why not "the host application's VM is exempt"
+
+The obvious design is a per-interpreter sandbox: the application's own VM is
+unrestricted and the user code it runs in a child `Interp` is not.  It does not
+work, for two reasons.
+
+**The application's VM runs code the child can replace.**  The child is seeded
+with the application's library objects, so they are the same heap objects in
+both VMs.  Mini Micro 2's frame loop calls `Display.RenderAll`, `mouse.update`
+and `Sound.UpdateAll` every frame; a program that assigns
+`Display.RenderAll = function ... end function` has its function run on the
+application's VM, where its free variables resolve in the application's globals
+(`HOSTING_MS.md`, "Free-variable lookup").  Any privilege that VM holds, the
+child holds too.  This is a confused deputy, and the only way out is a
+privileged VM that never calls a function the child could have reached.
+
+**Host module maps are shared by every VM.**  `file`, `raylib`, `http` and the
+rest are one process-wide map each.  A child that does `file.children = @evil`
+replaces it for every VM in the process, privileged or not.  (The `string`,
+`list` and `map` type maps are already copied per program, so they are not part
+of this.)
+
+### The rule
+
+Privilege lives only in a VM that shares no mutable object with any other VM,
+and whose code nothing can supply after the latch.  Everything below follows
+from that.
+
+### What the host provides
+
+All four are inert unless a script asks for them, so stock raylib-miniscript
+and Soda behave as before.
+
+1. **Host module maps freeze at the latch.**  `file.enterSandbox` freezes
+   `file`, `raylib` (with its constants and struct classes), `http`,
+   `physicsCore`, `plugins`, every plugin module, and the `FileHandle` and
+   `Interp` classes.  A module first built after the latch is frozen as it is
+   built.  Freezing waits for the latch rather than happening at registration
+   because an application's library extends these maps during boot -- Soda's
+   adds `file.loadImage` and friends.
+
+   Left unfrozen, deliberately: `Matrix` and `RawData`, which `/sys/lib` extends
+   after the latch (`matrixUtil.ms`), and `env`, which is data.  Trusted code
+   must therefore never call a method through those classes, or a function
+   found in `env`.
+
+   Freezing a map does not freeze the closures in it.  A script function stored
+   in `file` before the latch still reads its `outer` scope, which may be a
+   module map the child can reach.  Trusted code should call intrinsics only,
+   not script functions that happen to live in a host module.
+
+2. **`Interp.createTrusted(source)`**, before the latch only, at most once per
+   process.  It starts with empty globals and can never be seeded.  After the
+   latch its handle has no `load`, `replLine`, `setGlobal`, `getGlobal` or
+   `globalMap`; what remains is `post(string)` to send it a message,
+   `takeMessages` for its replies (strings only, so no reference crosses), and
+   status.  Inside, the trusted VM reads its own messages with
+   `env.takeMessages` and replies with `env.post`.
+
+   The sandbox does not apply to it.  The latch becomes "latched, and not
+   currently running trusted code": the host sets a flag for the duration of
+   the trusted interpreter's slice.  That is safe only because the trusted VM
+   cannot call into another VM -- it shares nothing.  An `Interp` it creates
+   after the latch is sandboxed like any other.
+
+   It also gets one call nobody else has: `file.mountHost(hostPath, name)`,
+   restricted to `IsUserMountName` like every other script-reachable mount, and
+   remembered in preferences like a drop.  Mounting through it is the user's act
+   because only the user drives the trusted VM's UI.
+
+3. **It draws last.**  If a trusted interpreter exists, the `EndDrawing` binding
+   gives it its slice just before the real `EndDrawing`.  Its drawing is then on
+   top of everything, whoever calls `EndDrawing`.  Without this, a program could
+   ask for the real browser, cover it with a disguise, and lead the user into
+   mounting the wrong folder.  Stepping it from the application's frame loop is
+   not enough: code that runs earlier in the frame can call `EndDrawing` and
+   `BeginDrawing` itself.
+
+4. **It can take the input.**  While the trusted VM has `env.modal` set, the
+   keyboard and mouse intrinsics report nothing to other VMs.  `GetKeyPressed`
+   and `GetCharPressed` drain a queue, so otherwise a running program could
+   swallow the dialog's keystrokes.  That would be a broken dialog, not an
+   escape, but it is cheap to prevent.
+
+Messages from other VMs may *ask* for the browser; that is "script may request
+a mount" again.  The trusted VM never sends a host path out -- only base names
+-- though it may show host paths to the user.
+
+### What stays in the application
+
+Everything that knows what a disk is.  For Mini Micro 2 that is
+`assets/mm/DiskBrowser.ms`, the trusted code: it draws the disk slots on the
+bezel, hit-tests clicks on them, routes drops by `file.dropPosition`, browses,
+decides what is mountable, mounts with `file.mountHost`, and replies with
+`"mounted usr <basename>"`, `"modal on"` and `"modal off"`.  It draws with raw
+`raylib` calls and resources it loads from `/hw` itself, never through the
+library objects the user program shares.  The shell stops stepping the user
+program while the browser is modal (Mini Micro 1 blocked on its dialog), plays
+the insert sound on `mounted`, and fixes `env.curdir` if the program's disk was
+replaced.
+
+### Image disks
+
+Mini Micro 1 also mounts a `.png` with a minidisk hidden in its pixels
+(`ExtractMinidiskData` in `DiskManager.cs`): one byte per pixel, row-major from
+the top-left, from the low two bits of A, R, G and B (A most significant); the
+bytes start with `MiniDisk` and a 4-byte big-endian length, then the zip.  It
+mounts read-only.
+
+That decoding is Mini Micro's, and it can live in the trusted VM, in
+MiniScript -- the trusted VM can read the file.  What the host needs is generic:
+a read-only zip backend over bytes in memory (Mini Micro 1's `ReadOnlyZipDisk`;
+the web build needs the same thing for step 7), mountable by the trusted VM.
+If decoding a large image a pixel at a time in MiniScript proves too slow, the
+decoder becomes a Mini Micro plugin; nothing else changes.
+
 ## Entry points
 
 ### Route through the resolver
@@ -264,6 +388,16 @@ Worth a comment there so it stays that way.
    or `/usr2`.
 7. **Web**: `/usr` from a `.minidisk` prepared next to the web build; `/usr2`
    backed by IndexedDB. Note the file module is desktop-only today.
+8. **The trusted interpreter** (see "A trusted interpreter"): freeze the host
+   module maps at the latch; `Interp.createTrusted` and its narrowed handle;
+   `file.mountHost`; stepping it inside `EndDrawing`; `env.modal`.  Then the
+   in-memory read-only zip backend, for image disks.
+
+   Freezing is in: `FreezeAtLatch` / `FreezeHostMaps` in `MoreIntrinsics`,
+   called where each map is built and from `file.enterSandbox`.  One visible
+   consequence: raylib's constants are frozen too, so `c = raylib.WHITE;
+   c[3] = 128` now raises instead of quietly changing `WHITE` for everyone.
+   The rest of step 8 is still to do.
 
 Steps 1 and 2 are the ones that shake out path-translation bugs while escapes
 are still cheap to fix.

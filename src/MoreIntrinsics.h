@@ -36,6 +36,18 @@ void UpdateScriptDir(const char* path);
 // Called when the sandbox latches; harmless and idempotent otherwise.
 void FreezeImportPath();
 
+// A host module or class map (`file`, `raylib`, `FileHandle`...) is one Value
+// shared by every VM in the process, so a script that replaces a member
+// replaces it for all of them -- including a trusted interpreter, which must
+// not run code a sandboxed one supplied.  Register each such map as it is
+// built: it is frozen when the sandbox latches, or at once if it already has.
+// Not at registration, because a host's boot script may extend these maps
+// (Soda adds file.loadImage).  Freezing is deep.  See SANDBOXING.md.
+void FreezeAtLatch(const MiniScript::Value& map);
+
+// Freeze everything registered so far.  Called when the sandbox latches.
+void FreezeHostMaps();
+
 /// Load new source code into the interpreter and run it: stops the current
 /// program, then recompiles, preserving the current global variables.
 void RunScriptSource(MiniScript::Interpreter interpreter, MiniScript::String source);

@@ -478,6 +478,7 @@ static IntrinsicResult intrinsic_enterSandbox(Context context, IntrinsicResult p
 	// still rewrite env.MS_IMPORT_PATH afterwards it would have a read
 	// primitive over every .ms file on the disk.
 	FreezeImportPath();
+	FreezeHostMaps();
 	fs::EnterSandbox();
 	return IntrinsicResult::Null;
 }
@@ -849,6 +850,8 @@ void AddFileModuleIntrinsics() {
 	GCManager::AddRoot(fileModuleValue);
 	fileHandleClassValue = GCManager::NewMapFromDict(fileHandleClass);
 	GCManager::AddRoot(fileHandleClassValue);
+	FreezeAtLatch(fileModuleValue);
+	FreezeAtLatch(fileHandleClassValue);
 
 	// Register the class under a short name, so str(f) reports
 	// {"__isa": FileHandle, ...} rather than dumping every method.

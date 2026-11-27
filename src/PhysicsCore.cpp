@@ -29,6 +29,7 @@
 //
 
 #include "PhysicsCore.h"
+#include "MoreIntrinsics.h"
 #include "Matrix.h"
 #include "miniscript.h"
 #include "macros.h"
@@ -1119,6 +1120,7 @@ void AddPhysicsCoreIntrinsics() {
 			AddPhysicsCoreMethods(physicsModule);
 			physicsModuleValue = GCManager::NewMapFromDict(physicsModule);
 			GCManager::AddRoot(physicsModuleValue);
+			FreezeAtLatch(physicsModuleValue);
 		}
 		return IntrinsicResult(physicsModuleValue);
 	});

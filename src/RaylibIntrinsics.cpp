@@ -6,6 +6,7 @@
 //
 
 #include "RaylibIntrinsics.h"
+#include "MoreIntrinsics.h"
 #include "RaylibTypes.h"
 #include "RawData.h"
 #include "Matrix.h"
@@ -66,6 +67,7 @@ void AddRaylibIntrinsics() {
 			AddTypeClasses(raylibModule);
 			raylibModuleValue = GCManager::NewMapFromDict(raylibModule);
 			GCManager::AddRoot(raylibModuleValue);
+			FreezeAtLatch(raylibModuleValue);
 		}
 
 		return IntrinsicResult(raylibModuleValue);

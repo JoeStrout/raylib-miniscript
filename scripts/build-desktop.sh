@@ -45,10 +45,23 @@ if [ ! -e "raylib/src" ]; then
     fi
 fi
 
+# On macOS, build raylib for the same minimum macOS version as the main build
+# (CMAKE_OSX_DEPLOYMENT_TARGET in CMakeLists.txt). Clang reads
+# MACOSX_DEPLOYMENT_TARGET from the environment; raylib's Makefile doesn't set one,
+# so without this it targets whatever macOS is building it.
+if [ "$(uname)" = "Darwin" ]; then
+    MACOS_MIN=$(sed -n 's/^set(CMAKE_OSX_DEPLOYMENT_TARGET "\([0-9.]*\)".*/\1/p' CMakeLists.txt)
+    if [ -z "$MACOS_MIN" ]; then
+        echo -e "${RED}Couldn't read CMAKE_OSX_DEPLOYMENT_TARGET from CMakeLists.txt!${NC}"
+        exit 1
+    fi
+    export MACOSX_DEPLOYMENT_TARGET="$MACOS_MIN"
+fi
+
 # Rebuild raylib if the library is missing or was built from a different raylib
-# commit (e.g. after moving the submodule to a new release). The stamp file
-# records which commit the current libraylib.a came from.
-RAYLIB_COMMIT=$(git -C raylib rev-parse HEAD 2>/dev/null)
+# commit (e.g. after moving the submodule to a new release) or for a different
+# macOS deployment target. The stamp file records both for the current libraylib.a.
+RAYLIB_COMMIT="$(git -C raylib rev-parse HEAD 2>/dev/null) macos=${MACOSX_DEPLOYMENT_TARGET:-none}"
 RAYLIB_STAMP="build/raylib-commit.txt"
 if [ ! -f "raylib/src/libraylib.a" ] || [ "$(cat "$RAYLIB_STAMP" 2>/dev/null)" != "$RAYLIB_COMMIT" ]; then
     echo -e "${YELLOW}Building raylib...${NC}"

@@ -13,6 +13,7 @@
 
 #include "miniscript.h"
 #include "raylib.h"
+#include "MoreIntrinsics.h"
 
 // What a plugin provides, in one descriptor.  A plugin's plugin.cpp contains
 // exactly one MS_PLUGIN(...) line, naming its hooks.  To make a hook conditional,
@@ -88,6 +89,7 @@ bool PluginAddModule(const char* name) {
 			Fill(module);
 			moduleValue = GCManager::NewMapFromDict(module);
 			GCManager::AddRoot(moduleValue);
+			FreezeAtLatch(moduleValue);
 		}
 		return IntrinsicResult(moduleValue);
 	});

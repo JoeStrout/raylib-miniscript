@@ -1138,6 +1138,7 @@
 |dispose | |release this interpreter and its VM (an error if it is currently running) |
 |setGlobal |**name**="", **value** |set one global in the child |
 |getGlobal |**name**="" |read one global back out of the child |
+|globalMap | |the child's globals map itself (not a copy); changes to it are changes to the child's globals |
 |setGlobals |**map** |bulk-seed the child's globals from a map (typically the caller's `globals`); returns the number of names copied |
 |load |**source**="", **sourceName**="" |load and compile a program into the child, with empty globals; sourceName is used in error messages.  Check `error` for a compile error, and runUntilDone to run it |
 |loadKeepingGlobals |**source**="" |as load, but the child keeps the globals it already has |

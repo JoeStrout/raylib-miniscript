@@ -17,6 +17,7 @@
 //
 
 #include "InterpModule.h"
+#include "MoreIntrinsics.h"
 #include "miniscript.h"
 #include "macros.h"
 
@@ -320,6 +321,18 @@ const Value& InterpClass() {
 
 	f = Intrinsic::Create("");
 	f.AddParam("self");
+	f.set_Code(INTRINSIC_LAMBDA {
+		InterpHandle* h = GetHandle(context);
+		if (h == nullptr) return IntrinsicResult::Null;
+		return IntrinsicResult(h->interp.GetGlobals().AsMap());
+	});
+	// the child's globals map itself (not a copy), e.g. for autocomplete
+	interpClass.SetValue("globalMap", WithNote(f,
+		"the child's globals map itself (not a copy); changes to it are changes to the "
+		"child's globals"));
+
+	f = Intrinsic::Create("");
+	f.AddParam("self");
 	f.AddParam("map");
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
@@ -530,6 +543,7 @@ const Value& InterpClass() {
 
 	classValue = GCManager::NewMapFromDict(interpClass);   // shares interpClass's storage
 	GCManager::AddRoot(classValue);
+	FreezeAtLatch(classValue);
 	Intrinsic::AddShortName(classValue, String("Interp"));
 
 	return classValue;

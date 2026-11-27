@@ -17,6 +17,7 @@
 //
 
 #include "HttpModule.h"
+#include "MoreIntrinsics.h"
 #include "miniscript.h"
 #include "macros.h"
 #include <cstdio>
@@ -443,6 +444,7 @@ void AddHttpIntrinsics() {
 	// Wrap and root the module now that it is built (see httpMapValue above).
 	httpMapValue = GCManager::NewMapFromDict(httpMap);
 	GCManager::AddRoot(httpMapValue);
+	FreezeAtLatch(httpMapValue);
 
 	Intrinsic httpFunc = Intrinsic::Create("http");
 	httpFunc.set_Code(intrinsic_http);

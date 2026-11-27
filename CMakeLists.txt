@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.12)
+
+# Oldest macOS the desktop build supports. Must be set before project().
+# scripts/build-desktop.sh reads this line and builds raylib with the same
+# target, so keep it in this form. Override with -DCMAKE_OSX_DEPLOYMENT_TARGET=...
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.6" CACHE STRING "Minimum macOS version to target")
+
 project(raylib-miniscript VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 14)

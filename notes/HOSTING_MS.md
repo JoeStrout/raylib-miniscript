@@ -110,6 +110,7 @@ with no way to spawn a second interpreter.
 | `p.dispose` | Release the interpreter and its VM |
 | `p.setGlobal(name, value)` | One global — `Interpreter::SetGlobalValue` |
 | `p.getGlobal(name)` | Read one back — `Interpreter::GetGlobalValue` |
+| `p.globalMap` | The child's globals map itself, not a copy (autocomplete enumerates it) |
 | `p.setGlobals(map)` | Bulk seed; the common case (see below).  Returns the number of names copied |
 | `p.load(source, sourceName="")` | `Reset` + `Compile`, fresh globals |
 | `p.loadKeepingGlobals(source)` | `ResetPreservingGlobals` |

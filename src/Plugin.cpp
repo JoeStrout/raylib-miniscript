@@ -41,6 +41,7 @@ void AddPluginsIntrinsic() {
 			}
 			pluginsValue = GCManager::NewMapFromDict(all);
 			GCManager::AddRoot(pluginsValue);
+			FreezeAtLatch(pluginsValue);
 		}
 		return IntrinsicResult(pluginsValue);
 	});
