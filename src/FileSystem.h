@@ -92,6 +92,18 @@ public:
 	// backends decline, and the caller falls back to a *FromMemory loader over
 	// ReadBinary.  The interface deliberately does not assume this case exists.
 	virtual bool RealPath(const String& path, String& outRealPath) { (void)path; (void)outRealPath; return false; }
+
+	// Disk activity since it was last taken, as kActivity* bits: what Mini
+	// Micro's disk lights show.  The backends note it on each call (an attempt
+	// counts, as it did in Mini Micro 1), whoever is calling.
+	enum { kActivityRead = 1, kActivityWrite = 2 };
+	int TakeActivity() { int a = activity; activity = 0; return a; }
+
+protected:
+	void NoteActivity(int kind) { activity |= kind; }
+
+private:
+	int activity = 0;
 };
 
 //--------------------------------------------------------------------------------

@@ -184,7 +184,24 @@ Mount targets are restricted to `/usr` and `/usr2` throughout. `/sys` and `/hw`
 are the host's, established at boot from the app payload, and nothing
 script-reachable may replace or unmount them.
 
-Unmounting is safe to expose directly, for user disks.
+**Once sandboxed, a program has no say at all.**  `file.enterSandbox` removes
+`mountAppData`, `unmount`, `mountDropped` and `clearDroppedFiles` from the
+`file` module, for every VM.  Swapping or ejecting the user's disk cannot
+escape the sandbox, but what is in the drive is the user's business, and a
+program that could mount a drop into the slot of its choosing, or clear the
+queue before the host's UI saw it (programs run earlier in the frame), would
+be making the user's choice for them.  `droppedFiles` and `dropPosition` stay,
+since they only report.  Boot code before the latch keeps all of them, and so
+does an application that never latches (Soda).  The trusted interpreter gets
+its own `env.unmount`, `env.mountDropped` and `env.clearDroppedFiles`, plus
+`env.mountSource(mountName)`: the canonical host path a user disk came from
+("" for none, or for a disk mounted from bytes).  A file browser needs that to
+know when it is about to overwrite a disk file that is mounted -- a zip disk
+works from its own copy of the archive, so the mount would otherwise go on
+showing (and saving) the old contents.  And `env.diskActivity(mountName)`:
+"write" or "read" if the disk has done that since last asked (asking clears
+it), for disk activity lights.  Every backend notes each operation as it is
+attempted, whoever attempts it.
 
 ## A trusted interpreter
 
@@ -278,7 +295,8 @@ and Soda behave as before.
    escape, but it is cheap to prevent.
 
 Messages from other VMs may *ask* for the browser; that is "script may request
-a mount" again.  The trusted VM never sends a host path out -- only base names
+a mount" again.  (Mini Micro 2 does not offer even that: its handle on the
+trusted interpreter is out of every program's reach.)  The trusted VM never sends a host path out -- only base names
 -- though it may show host paths to the user.
 
 ### What stays in the application
@@ -638,7 +656,8 @@ modes do), the directory still exists for the session and the console says so.
 That made a separate IndexedDB backend unnecessary. A disk in browser storage
 is a `RealDirBackend` over a directory that happens to be IDBFS, so
 `file.mountAppData("usr2", "saves")` is how a web application gets a persistent
-disk, with nothing web-specific in the script. `defaultDisk` lives there too,
+disk, with nothing web-specific in the script.  (A sandboxed one calls it during
+boot, before the latch removes it.) `defaultDisk` lives there too,
 since `DocumentsDir()` on web is the app data directory. Which mount name gets
 storage is the host's choice, made in its boot script or `hostopts.txt`, not a
 new key.
@@ -991,10 +1010,10 @@ UI.
 **`file.mountAppData(mountName, folderName)`** is the third route, and the one
 for a Soda game keeping save data. `folderName` must be a single path component
 — the check in `MountAppData`, not the caller's good intentions, is what keeps
-the mount inside our own app data directory. It is allowed after the latch:
-it cannot escape the sandbox, and a program that swaps the user's disk out from
-under them is obnoxious rather than dangerous — it could already just call
-`file.unmount`.
+the mount inside our own app data directory. It was allowed after the latch at
+first, on the grounds that it cannot escape the sandbox; step 8 removed it
+there (with `unmount`, `mountDropped` and `clearDroppedFiles`), since what is
+mounted is the user's choice -- see "Mounting stays the user's".
 
 `userdisks::IsUserMountName` gates every script-reachable mount and unmount to
 `usr`/`usr2`. Without it, `file.mountAppData("sys", ...)` would let a program

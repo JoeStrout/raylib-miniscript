@@ -274,6 +274,7 @@ void InitMiniScript() {
 		env.SetValue(Value("desktopDir"), Value(hostpaths::DesktopDir()));
 		env.SetValue(Value("volumesDir"), Value(hostpaths::VolumesDir()));
 		env.SetValue(Value("appDataDir"), Value(hostpaths::AppDataDir()));
+		AddTrustedFileFunctions(env);
 	});
 #endif
 #endif

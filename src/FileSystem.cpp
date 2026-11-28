@@ -239,10 +239,12 @@ bool RealDirBackend::NativePath(const String& relPath, String& outNative) const 
 }
 
 bool RealDirBackend::RealPath(const String& path, String& outRealPath) {
+	NoteActivity(kActivityRead);
 	return NativePath(path, outRealPath);
 }
 
 bool RealDirBackend::GetFileNames(const String& dirPath, std::vector<String>& outNames) {
+	NoteActivity(kActivityRead);
 	String native;
 	if (!NativePath(dirPath, native)) return false;
 #if WINDOWS
@@ -269,6 +271,7 @@ bool RealDirBackend::GetFileNames(const String& dirPath, std::vector<String>& ou
 }
 
 bool RealDirBackend::GetFileInfo(const String& path, FileInfo& outInfo) {
+	NoteActivity(kActivityRead);
 	String native;
 	if (!NativePath(path, native)) return false;
 #if WINDOWS
@@ -296,6 +299,7 @@ bool RealDirBackend::GetFileInfo(const String& path, FileInfo& outInfo) {
 }
 
 BinaryData* RealDirBackend::ReadBinary(const String& path) {
+	NoteActivity(kActivityRead);
 	String native;
 	if (!NativePath(path, native)) return nullptr;
 	FILE* f = fopen(native.c_str(), "rb");
@@ -318,6 +322,7 @@ BinaryData* RealDirBackend::ReadBinary(const String& path) {
 }
 
 bool RealDirBackend::WriteBinary(const String& path, const unsigned char* data, long length, String& outErr) {
+	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	String native;
 	if (!NativePath(path, native)) { outErr = "invalid path"; return false; }
@@ -331,6 +336,7 @@ bool RealDirBackend::WriteBinary(const String& path, const unsigned char* data, 
 }
 
 bool RealDirBackend::MakeDir(const String& path, String& outErr) {
+	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	String native;
 	if (!NativePath(path, native)) { outErr = "invalid path"; return false; }
@@ -345,6 +351,7 @@ bool RealDirBackend::MakeDir(const String& path, String& outErr) {
 }
 
 bool RealDirBackend::Delete(const String& path, String& outErr) {
+	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	FileInfo info;
 	if (!GetFileInfo(path, info)) { outErr = "file not found"; return false; }
@@ -362,6 +369,7 @@ bool RealDirBackend::Delete(const String& path, String& outErr) {
 }
 
 bool RealDirBackend::Rename(const String& oldPath, const String& newPath, String& outErr) {
+	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	String oldNative, newNative;
 	if (!NativePath(oldPath, oldNative) || !NativePath(newPath, newNative)) {
@@ -594,6 +602,7 @@ static String ZipTimeString(time_t t) {
 }
 
 bool ZipBackend::GetFileNames(const String& dirPath, std::vector<String>& outNames) {
+	NoteActivity(kActivityRead);
 	std::string dir(dirPath.c_str());
 	if (!impl->IsDir(dir)) return false;
 	std::string prefix = dir.empty() ? std::string() : dir + "/";
@@ -609,6 +618,7 @@ bool ZipBackend::GetFileNames(const String& dirPath, std::vector<String>& outNam
 }
 
 bool ZipBackend::GetFileInfo(const String& path, FileInfo& outInfo) {
+	NoteActivity(kActivityRead);
 	std::string p(path.c_str());
 	if (p.empty()) {
 		outInfo.isDirectory = true;
@@ -633,6 +643,7 @@ bool ZipBackend::GetFileInfo(const String& path, FileInfo& outInfo) {
 }
 
 BinaryData* ZipBackend::ReadBinary(const String& path) {
+	NoteActivity(kActivityRead);
 	const Impl::Node* node = impl->Find(std::string(path.c_str()));
 	if (node == nullptr || node->isDir || node->entry < 0) return nullptr;
 	mz_zip_archive_file_stat st;
@@ -782,6 +793,7 @@ bool ZipBackend::Save(const Edit& edit, String& outErr) {
 }
 
 bool ZipBackend::WriteBinary(const String& path, const unsigned char* data, long length, String& outErr) {
+	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	std::string p(path.c_str());
 	if (p.empty()) { outErr = "invalid path"; return false; }
@@ -796,6 +808,7 @@ bool ZipBackend::WriteBinary(const String& path, const unsigned char* data, long
 }
 
 bool ZipBackend::MakeDir(const String& path, String& outErr) {
+	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	std::string p(path.c_str());
 	if (p.empty() || impl->Find(p) != nullptr) { outErr = "already exists"; return false; }
@@ -807,6 +820,7 @@ bool ZipBackend::MakeDir(const String& path, String& outErr) {
 }
 
 bool ZipBackend::Delete(const String& path, String& outErr) {
+	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	std::string p(path.c_str());
 	const Impl::Node* node = impl->Find(p);
@@ -820,6 +834,7 @@ bool ZipBackend::Delete(const String& path, String& outErr) {
 }
 
 bool ZipBackend::Rename(const String& oldPath, const String& newPath, String& outErr) {
+	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	std::string from(oldPath.c_str()), to(newPath.c_str());
 	if (from.empty() || impl->Find(from) == nullptr) { outErr = "file not found"; return false; }

@@ -2,8 +2,17 @@
 // Demo and manual test for mounting user disks by drag and drop.
 //
 // Drop a folder or a zip archive (such as a .minidisk) on the left half of the
-// window to mount it as /usr, or on the right half for /usr2.  Nothing here ever sees a host path: file.droppedFiles
-// reports base names only, and file.mountDropped names the file by index.
+// window to mount it as /usr, or on the right half for /usr2.  Nothing here ever
+// sees a host path: file.droppedFiles reports base names only, and
+// file.mountDropped names the file by index.
+//
+// This program does not sandbox itself, and cannot: file.mountDropped,
+// file.clearDroppedFiles and file.unmount are removed at the latch, since once
+// sandboxed no program may change what is mounted.  A sandboxed host routes
+// drops in its trusted interpreter instead (env.mountDropped and friends; see
+// trusted_demo.ms and "A trusted interpreter" in notes/SANDBOXING.md).  An
+// application that never sandboxes -- Soda -- keeps all of them, which is what
+// this shows.
 //
 // Routing on *position* rather than a modifier key is not a style choice.  A
 // drag comes from another application, so this window has received no key
@@ -16,15 +25,13 @@ windowHeight = 480
 if not raylib.IsWindowReady then raylib.InitWindow windowWidth, windowHeight
 raylib.SetWindowTitle "Disk Drop Test"
 
-// Sandbox mode is what makes /usr mean anything: once latched, only mounted
-// disks are reachable.  Comment this out to compare with the unsandboxed case.
-file.enterSandbox
-
 status = "Drop a folder or zip on the left for /usr, on the right for /usr2."
 
 listDisks = function
 	lines = []
-	for name in file.children("/")
+	// Not file.children("/"): unsandboxed, that is the host's root.
+	for name in ["usr", "usr2"]
+		if not file.isMounted(name) then continue
 		count = file.children("/" + name).len
 		lines.push "/" + name + "  (" + count + " item" + ("s" * (count != 1)) + ")"
 	end for

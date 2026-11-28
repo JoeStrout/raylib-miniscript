@@ -476,6 +476,19 @@ static IntrinsicResult intrinsic_enterSandbox(Context context, IntrinsicResult p
 	// still rewrite env.MS_IMPORT_PATH afterwards it would have a read
 	// primitive over every .ms file on the disk.
 	FreezeImportPath();
+	// What is mounted is the user's business alone once sandboxed, so the
+	// mount calls a program could make go away entirely, for every VM.  (The
+	// trusted interpreter has its own, in its env; see
+	// AddTrustedFileFunctions.)  An application that never latches -- Soda --
+	// keeps both, and so does boot code before the latch.
+	fileModuleValue.MapRemove(Value("mountAppData"));
+	fileModuleValue.MapRemove(Value("unmount"));
+	// A drop is the user choosing a disk, but which slot it goes in is the
+	// trusted UI's call, and a program that could clear the queue first (it
+	// runs earlier in the frame) could swallow the drop.  file.droppedFiles
+	// and file.dropPosition stay: they only report.
+	fileModuleValue.MapRemove(Value("mountDropped"));
+	fileModuleValue.MapRemove(Value("clearDroppedFiles"));
 	FreezeHostMaps();
 	fs::EnterSandbox();
 	return IntrinsicResult::Null;
@@ -488,7 +501,8 @@ static IntrinsicResult intrinsic_enterSandbox(Context context, IntrinsicResult p
 // Everything here obeys one rule: script may ask for a mount, but never names
 // the host target.  file.mountAppData names a subfolder of a root the *host*
 // chose; file.mountDropped names an index into files the *user* dropped on the
-// window.  Neither takes a host path, and none of these will touch /sys or /hw
+// window.  Once sandboxed, mountAppData, unmount, mountDropped and
+// clearDroppedFiles are gone altogether (see intrinsic_enterSandbox).  Neither takes a host path, and none of these will touch /sys or /hw
 // -- userdisks::IsUserMountName is what enforces that, not the callers here.
 //
 // A path is never returned either: a dropped file is described by its base name
@@ -548,6 +562,40 @@ static IntrinsicResult intrinsic_unmount(Context context, IntrinsicResult partia
 	return IntrinsicResult(Value::Truth(userdisks::UnmountUserDisk(mountName)));
 }
 
+static IntrinsicResult intrinsic_trustedUnmount(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "env.unmount")) return IntrinsicResult::Null;
+	String mountName = context.GetVar("mountName").ToString();
+	return IntrinsicResult(Value::Truth(userdisks::UnmountUserDisk(mountName)));
+}
+
+// The host path a user disk was mounted from (canonical: symlinks resolved), or
+// "" if nothing is mounted there or the disk came from bytes.  So the trusted
+// interpreter can tell when two slots hold the same disk, or when it is about
+// to overwrite one that is mounted.  Trusted only: it is a host path.
+static IntrinsicResult intrinsic_trustedMountSource(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "env.mountSource")) return IntrinsicResult::Null;
+	String mountName = context.GetVar("mountName").ToString();
+	if (!userdisks::IsUserMountName(mountName)) return IntrinsicResult(String());
+	fs::Backend* backend = fs::MountedBackend(mountName);
+	if (backend == nullptr) return IntrinsicResult(String());
+	return IntrinsicResult(backend->SourcePath());
+}
+
+// What a user disk has done since this was last asked: "write" (if it wrote at
+// all), "read", or "".  Asking clears it.  For disk activity lights; trusted
+// only because the one asker should not have its answers taken by another.
+static IntrinsicResult intrinsic_trustedDiskActivity(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "env.diskActivity")) return IntrinsicResult::Null;
+	String mountName = context.GetVar("mountName").ToString();
+	if (!userdisks::IsUserMountName(mountName)) return IntrinsicResult(String());
+	fs::Backend* backend = fs::MountedBackend(mountName);
+	if (backend == nullptr) return IntrinsicResult(String());
+	int a = backend->TakeActivity();
+	if (a & fs::Backend::kActivityWrite) return IntrinsicResult(String("write"));
+	if (a & fs::Backend::kActivityRead) return IntrinsicResult(String("read"));
+	return IntrinsicResult(String());
+}
+
 // Files the user has dropped on the window, as maps of {name, isDirectory}.
 // Deliberately generic: one application reads every entry as a disk to mount,
 // but another may want dropped files for something else entirely, so the name
@@ -595,6 +643,55 @@ static IntrinsicResult intrinsic_mountDropped(Context context, IntrinsicResult p
 static IntrinsicResult intrinsic_clearDroppedFiles(Context context, IntrinsicResult partialResult) {
 	if (!sandbox::InputBlocked()) userdisks::ClearDroppedFiles();
 	return IntrinsicResult::Null;
+}
+
+static IntrinsicResult intrinsic_trustedMountDropped(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "env.mountDropped")) return IntrinsicResult::Null;
+	return intrinsic_mountDropped(context, partialResult);
+}
+
+static IntrinsicResult intrinsic_trustedClearDroppedFiles(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "env.clearDroppedFiles")) return IntrinsicResult::Null;
+	return intrinsic_clearDroppedFiles(context, partialResult);
+}
+
+// The mount calls removed from `file` at the latch, given back to the trusted
+// interpreter alone.  Each also refuses unless trusted code is running, so a
+// copy that somehow reached another VM would gain it nothing.
+void AddTrustedFileFunctions(ValueDict& env) {
+	Intrinsic i = Intrinsic::Create("");
+	i.AddParam("mountName", "usr");
+	i.set_Code(&intrinsic_trustedUnmount);
+	env.SetValue(Value("unmount"), WithNote(i,
+		"Unmount /usr or /usr2, and forget it; returns true on success.  Only the "
+		"trusted interpreter has this"));
+
+	i = Intrinsic::Create("");
+	i.AddParam("index", Value::zero);
+	i.AddParam("mountName", "usr");
+	i.set_Code(&intrinsic_trustedMountDropped);
+	env.SetValue(Value("mountDropped"), WithNote(i,
+		"Mount one of file.droppedFiles (by index) as /usr or /usr2; returns true "
+		"on success.  Only the trusted interpreter has this"));
+
+	i = Intrinsic::Create("");
+	i.AddParam("mountName", "usr");
+	i.set_Code(&intrinsic_trustedMountSource);
+	env.SetValue(Value("mountSource"), WithNote(i,
+		"The host path /usr or /usr2 was mounted from (symlinks resolved), or \"\" "
+		"if there is none.  Only the trusted interpreter has this"));
+
+	i = Intrinsic::Create("");
+	i.AddParam("mountName", "usr");
+	i.set_Code(&intrinsic_trustedDiskActivity);
+	env.SetValue(Value("diskActivity"), WithNote(i,
+		"What /usr or /usr2 has done since last asked: \"write\", \"read\", or \"\".  "
+		"Asking clears it.  Only the trusted interpreter has this"));
+
+	i = Intrinsic::Create("");
+	i.set_Code(&intrinsic_trustedClearDroppedFiles);
+	env.SetValue(Value("clearDroppedFiles"), WithNote(i,
+		"Forget the dropped files.  Only the trusted interpreter has this"));
 }
 
 //--------------------------------------------------------------------------------
@@ -769,7 +866,7 @@ void AddFileModuleIntrinsics() {
 	i.set_Code(&intrinsic_mountAppData);
 	fileModule.SetValue("mountAppData", WithNote(i,
 		"Mount a folder of this application's own data as /usr or /usr2; "
-		"returns true on success"));
+		"returns true on success.  Removed by enterSandbox"));
 
 	// Trusted interpreter only: mount a host folder or zip archive
 	i = Intrinsic::Create("");
@@ -801,7 +898,7 @@ void AddFileModuleIntrinsics() {
 	i.AddParam("mountName", "usr");
 	i.set_Code(&intrinsic_unmount);
 	fileModule.SetValue("unmount", WithNote(i,
-		"Unmount /usr or /usr2; returns true on success"));
+		"Unmount /usr or /usr2; returns true on success.  Removed by enterSandbox"));
 
 	// Files the user has dropped on the window: [{name, isDirectory}]
 	i = Intrinsic::Create("");
@@ -822,13 +919,14 @@ void AddFileModuleIntrinsics() {
 	i.set_Code(&intrinsic_mountDropped);
 	fileModule.SetValue("mountDropped", WithNote(i,
 		"Mount one of the dropped files (by index into droppedFiles) as /usr or /usr2; "
-		"returns true on success"));
+		"returns true on success.  Removed by enterSandbox"));
 
 	// Forget the dropped files (the next drop clears them anyway)
 	i = Intrinsic::Create("");
 	i.set_Code(&intrinsic_clearDroppedFiles);
 	fileModule.SetValue("clearDroppedFiles", WithNote(i,
-		"Forget the dropped files (the next drop clears them anyway)"));
+		"Forget the dropped files (the next drop clears them anyway).  Removed by "
+		"enterSandbox"));
 
 	// FileHandle methods
 

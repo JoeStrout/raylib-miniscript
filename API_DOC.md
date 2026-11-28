@@ -1004,15 +1004,15 @@
 |loadRaw |**path** |Load a binary file, returning a RawData object (or null on failure) |
 |saveRaw |**path**, **data** |Save a RawData object to a binary file.  Returns null on success, or an error. |
 |enterSandbox | |Enter sandbox mode (one-way; there is no way back) |
-|mountAppData |**mountName**="usr", **folderName** |Mount a folder of this application's own data as /usr or /usr2; returns true on success |
+|mountAppData |**mountName**="usr", **folderName** |Mount a folder of this application's own data as /usr or /usr2; returns true on success.  Removed by enterSandbox |
 |mountHost |**hostPath**="", **mountName**="usr" |Mount a host folder or zip archive as /usr or /usr2, and remember it; returns true on success.  Only the trusted interpreter may call this |
 |mountBytes |**data**, **mountName**="usr" |Mount a zip archive held in a RawData as /usr or /usr2, read-only; returns true on success.  Only the trusted interpreter may call this |
 |isMounted |**mountName**="usr" |Whether a disk is mounted as /usr or /usr2 |
-|unmount |**mountName**="usr" |Unmount /usr or /usr2; returns true on success |
+|unmount |**mountName**="usr" |Unmount /usr or /usr2; returns true on success.  Removed by enterSandbox |
 |droppedFiles | |Files the user has dropped on the window: [{name, isDirectory}] |
 |dropPosition | |Where in the window the last drop landed: {x, y} |
-|mountDropped |**index**=0, **mountName**="usr" |Mount one of the dropped files (by index into droppedFiles) as /usr or /usr2; returns true on success |
-|clearDroppedFiles | |Forget the dropped files (the next drop clears them anyway) |
+|mountDropped |**index**=0, **mountName**="usr" |Mount one of the dropped files (by index into droppedFiles) as /usr or /usr2; returns true on success.  Removed by enterSandbox |
+|clearDroppedFiles | |Forget the dropped files (the next drop clears them anyway).  Removed by enterSandbox |
 
 ## FileHandle
 
