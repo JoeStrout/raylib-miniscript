@@ -559,13 +559,30 @@ whenever a trusted interpreter exists, modal or not.
   object with an untrusted child it is running.  The host enforces what it can
   -- frozen maps, a private `env`, string-only messages -- and these are the
   rest.
-- Under the trusted interpreter a path naming a mount (`/usr/...`) still
-  resolves to the mount, as it does before the latch, so trusted code cannot
-  browse a real host directory that happens to share a mount's name (on macOS
-  and Linux, the real `/usr`).
 - Program-visible window controls (`SetWindowOpacity`, `MinimizeWindow`, ...)
   can still hide the window while the dialog is up.  That is a program being
   obnoxious, not one mounting a disk.
+
+**Trusted code sees the host's `/usr`, not the disk.**  For trusted code,
+`fs::GetMount` resolves only *hidden* mounts (`/hw`): the host's own
+resources, which trusted code loads, and which name no real directory on any
+platform.  A listed mount (`/usr`, `/usr2`, `/sys`) is skipped, so the path
+falls through to the host as it would before the latch.  Otherwise a file
+browser could not show the real `/usr` on macOS and Linux, or the real `/sys`
+on Linux, and would show the user disk in its place.  Since trusted code can
+therefore no longer learn what is mounted from `file.exists("/usr")`,
+`file.isMounted(name)` answers that, for anyone; it tells an ordinary program
+nothing `file.exists` did not.
+
+**The user's folders.**  The trusted `env` has no environment variables, so a
+file browser would not know where home is.  `SetTrustedEnvProvider` (in
+`InterpModule.h`, a hook so that module stays free of `HostPaths`) lets the
+host add keys as the env is built, before `post`, `takeMessages` and `modal`,
+which therefore always win.  `main.cpp` adds `homeDir`, `documentsDir`,
+`downloadsDir`, `desktopDir`, `volumesDir` (`/Volumes` on macOS, `/` on Linux,
+empty on Windows) and `appDataDir`, the last for a browser that keeps its own
+settings, such as favorite folders.  None of them on web, where there is no
+host to browse.  A folder the user does not have is an empty string.
 
 `assets/trusted_demo.ms` (with `assets/trusted_browser.ms` as its trusted half)
 is the manual test: it sandboxes itself, asks for a disk with U or I, counts
@@ -1079,10 +1096,6 @@ protocol, and there was never a reason for it to open a `file:` URL.
   sounds, music from a zip disk) has not been run; see "Step B notes".
 - OBJ `.mtl` files are opened by tinyobj directly, bypassing the resolver; see
   "Step B notes".
-- The window part of the trusted interpreter -- drawing last, `env.modal`
-  taking the input, the draw-state reset -- has not been run yet;
-  `assets/trusted_demo.ms` is the way to do that.  The headless parts are in
-  `interp_tests` and `trusted_tests`.  See "Step 8 notes" for its known limits.
 - Drag and drop is verified to compile and run, but the drop itself has only
   been exercised by hand — `assets/diskdrop.ms` is the way to do that.
 

@@ -535,6 +535,14 @@ static IntrinsicResult intrinsic_mountBytes(Context context, IntrinsicResult par
 	return IntrinsicResult(Value::Truth(userdisks::MountBytes(mountName, data->bytes, data->length)));
 }
 
+// Nothing a program could not learn from file.exists("/usr"), but the trusted
+// interpreter cannot ask that way: for it, /usr is the host's.
+static IntrinsicResult intrinsic_isMounted(Context context, IntrinsicResult partialResult) {
+	String mountName = context.GetVar("mountName").ToString();
+	if (!userdisks::IsUserMountName(mountName)) return IntrinsicResult(Value::zero);
+	return IntrinsicResult(Value::Truth(fs::MountedBackend(mountName) != nullptr));
+}
+
 static IntrinsicResult intrinsic_unmount(Context context, IntrinsicResult partialResult) {
 	String mountName = context.GetVar("mountName").ToString();
 	return IntrinsicResult(Value::Truth(userdisks::UnmountUserDisk(mountName)));
@@ -780,6 +788,13 @@ void AddFileModuleIntrinsics() {
 	fileModule.SetValue("mountBytes", WithNote(i,
 		"Mount a zip archive held in a RawData as /usr or /usr2, read-only; returns "
 		"true on success.  Only the trusted interpreter may call this"));
+
+	// Whether /usr or /usr2 has a disk in it
+	i = Intrinsic::Create("");
+	i.AddParam("mountName", "usr");
+	i.set_Code(&intrinsic_isMounted);
+	fileModule.SetValue("isMounted", WithNote(i,
+		"Whether a disk is mounted as /usr or /usr2"));
 
 	// Unmount /usr or /usr2
 	i = Intrinsic::Create("");

@@ -261,6 +261,21 @@ void InitMiniScript() {
 	// On unless the build turns it off: a host application may run on this
 	// stock binary with its shell built on Interp.
 	AddInterpIntrinsics();
+#ifndef PLATFORM_WEB
+	// The trusted interpreter has no environment variables, so tell it where
+	// the user's folders are, for a file browser to start from and offer.
+	// (Not on web: there is no host to browse, and AppDataDir would open
+	// browser storage for an application that may never want it.)
+	SetTrustedEnvProvider([](MiniScript::ValueDict& env) {
+		using MiniScript::Value;
+		env.SetValue(Value("homeDir"), Value(hostpaths::HomeDir()));
+		env.SetValue(Value("documentsDir"), Value(hostpaths::DocumentsDir()));
+		env.SetValue(Value("downloadsDir"), Value(hostpaths::DownloadsDir()));
+		env.SetValue(Value("desktopDir"), Value(hostpaths::DesktopDir()));
+		env.SetValue(Value("volumesDir"), Value(hostpaths::VolumesDir()));
+		env.SetValue(Value("appDataDir"), Value(hostpaths::AppDataDir()));
+	});
+#endif
 #endif
 
 	// Add intrinsics from plugins/ (compiled in; see plugins/README.md)

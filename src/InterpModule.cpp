@@ -316,13 +316,17 @@ static Value StringList(const std::vector<String>& strs) {
 	return DynamicList(list);
 }
 
+static void (*g_trustedEnvProvider)(ValueDict& env) = nullptr;
+
 // The trusted interpreter's `env`.  Fresh, private, and holding only what it
-// needs: its message functions and the `modal` flag.  These functions check
-// that the trusted interpreter is the one running, so handing one to an
-// untrusted child it created gains that child nothing.
+// needs: its message functions, the `modal` flag, and what the host's provider
+// adds.  These functions check that the trusted interpreter is the one running,
+// so handing one to an untrusted child it created gains that child nothing.
 static Value BuildTrustedEnv() {
 	ValueDict env;
 	Intrinsic f;
+	// First, so the host's keys can never replace post, takeMessages or modal.
+	if (g_trustedEnvProvider != nullptr) g_trustedEnvProvider(env);
 
 	f = Intrinsic::Create("");
 	f.AddParam("message", "");
@@ -821,6 +825,10 @@ void StepTrustedInterpreter() {
 		fprintf(stderr, "[trusted] %s\n", ErrorTypes::DescribeError(err).c_str());
 	}
 	UpdateModal(h);
+}
+
+void SetTrustedEnvProvider(void (*provider)(MiniScript::ValueDict& env)) {
+	MiniScript::g_trustedEnvProvider = provider;
 }
 
 MiniScript::Value TrustedEnvFor(MiniScript::Context& context) {

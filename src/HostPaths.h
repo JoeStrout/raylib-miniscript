@@ -6,8 +6,9 @@
 //  application-support directory, and the user's Documents folder.  raylib
 //  offers nothing here, so these are the platform conventions spelled out.
 //
-//  Host-only.  Nothing in here is reachable from script, and none of these
-//  paths is ever mounted as-is -- the prefs file lives *outside* every mount,
+//  Host-only, except that the trusted interpreter is told the user's folders
+//  (see SetTrustedEnvProvider in InterpModule.h).  Nothing else in here is
+//  reachable from script, and none of these paths is ever mounted as-is -- the prefs file lives *outside* every mount,
 //  which is what keeps a sandboxed program from rewriting its own mount table
 //  by editing preferences.
 //
@@ -70,6 +71,15 @@ String PrefsPath();
 // Falls back to the home directory if there is no Documents folder at all.
 // On web, the application data directory: the only place a disk persists.
 String DocumentsDir();
+
+// The user's Downloads and Desktop folders (XDG_DOWNLOAD_DIR and
+// XDG_DESKTOP_DIR on Linux), or empty if they have none.  Empty on web.
+String DownloadsDir();
+String DesktopDir();
+
+// Where the mounted volumes are listed: /Volumes on macOS, / on Linux.  Empty
+// on Windows, where the drives are not under any one folder, and on web.
+String VolumesDir();
 
 // mkdir -p.  True if the directory exists when we are done, whether or not we
 // were the ones who made it.

@@ -51,4 +51,10 @@ bool TrustedSliceInProgress();
 /// other VM can write.
 MiniScript::Value TrustedEnvFor(MiniScript::Context& context);
 
+/// Called once, as the trusted interpreter's `env` is built, to add whatever
+/// else the host wants it to know -- the user's folders, say.  A hook rather
+/// than a call into HostPaths, so this module stays free of it (interp_tests
+/// links it without one).  Values must be data: nothing another VM can reach.
+void SetTrustedEnvProvider(void (*provider)(MiniScript::ValueDict& env));
+
 #endif // INTERPMODULE_H

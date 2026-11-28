@@ -203,6 +203,10 @@ String PrefsPath() { return String(); }
 
 String DocumentsDir() { return AppDataDir(); }
 
+String DownloadsDir() { return String(); }
+String DesktopDir() { return String(); }
+String VolumesDir() { return String(); }
+
 #else // desktop
 
 void (*HostWriteHook())() { return nullptr; }
@@ -254,10 +258,10 @@ String PrefsPath() {
 }
 
 #if !WINDOWS && !defined(__APPLE__)
-// Linux: honor the user's chosen Documents folder, which the desktop
-// environment records as a shell-style assignment in user-dirs.dirs, e.g.
+// Linux: honor the user's chosen folders, which the desktop environment
+// records as shell-style assignments in user-dirs.dirs, e.g.
 //   XDG_DOCUMENTS_DIR="$HOME/Documents"
-static std::string XdgDocumentsDir(const std::string& home) {
+static std::string XdgUserDir(const std::string& home, const char* name) {
 	std::string configHome = EnvOrEmpty("XDG_CONFIG_HOME");
 	if (configHome.empty()) configHome = Join(home, ".config");
 	std::string path = Join(configHome, "user-dirs.dirs");
@@ -271,7 +275,7 @@ static std::string XdgDocumentsDir(const std::string& home) {
 		std::string s(line);
 		size_t start = s.find_first_not_of(" \t");
 		if (start == std::string::npos || s[start] == '#') continue;
-		const std::string key = "XDG_DOCUMENTS_DIR=";
+		const std::string key = std::string(name) + "=";
 		if (s.compare(start, key.size(), key) != 0) continue;
 		std::string value = s.substr(start + key.size());
 		while (!value.empty() && (value[value.size()-1] == '\n' || value[value.size()-1] == '\r'
@@ -295,7 +299,7 @@ String DocumentsDir() {
 	if (home.empty()) return String();
 
 #if !WINDOWS && !defined(__APPLE__)
-	std::string xdg = XdgDocumentsDir(home);
+	std::string xdg = XdgUserDir(home, "XDG_DOCUMENTS_DIR");
 	if (!xdg.empty() && IsDirectory(String(xdg.c_str()))) return String(xdg.c_str());
 #endif
 
@@ -306,6 +310,35 @@ String DocumentsDir() {
 	// folder has another name we did not find).  The home directory is a poorer
 	// place for a user disk, but it is a real one, and it always exists.
 	return String(home.c_str());
+}
+
+// A well-known folder under home, or empty if this user has none.
+static String UserFolder(const char* xdgName, const char* leaf) {
+	std::string home(HomeDir().c_str());
+	if (home.empty()) return String();
+#if !WINDOWS && !defined(__APPLE__)
+	std::string xdg = XdgUserDir(home, xdgName);
+	if (!xdg.empty() && IsDirectory(String(xdg.c_str()))) return String(xdg.c_str());
+#else
+	(void)xdgName;
+#endif
+	std::string dir = Join(home, leaf);
+	if (IsDirectory(String(dir.c_str()))) return String(dir.c_str());
+	return String();
+}
+
+String DownloadsDir() { return UserFolder("XDG_DOWNLOAD_DIR", "Downloads"); }
+
+String DesktopDir() { return UserFolder("XDG_DESKTOP_DIR", "Desktop"); }
+
+String VolumesDir() {
+#if WINDOWS
+	return String();
+#elif defined(__APPLE__)
+	return String("/Volumes");
+#else
+	return String("/");
+#endif
 }
 
 #endif // PLATFORM_WEB

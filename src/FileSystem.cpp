@@ -1015,6 +1015,12 @@ Backend* GetMount(const String& virtualPath, String& outRelPath) {
 	// Mounts resolve whether or not we are sandboxed.  They have to: the host
 	// establishes them during boot, and the boot script loads its own resources
 	// through them before it latches.
+	//
+	// Except the listed ones, for trusted code.  It browses the host, where a
+	// real /usr (or /sys, on Linux) would otherwise be shadowed by the disk of
+	// that name.  Hidden mounts (/hw) are the host's own resources, which
+	// trusted code loads, and name no real directory on any platform.
+	bool trusted = sandbox::IsTrustedRunning();
 	if (!p.empty() && p[0] == '/') {
 		size_t slash = p.find('/', 1);
 		std::string name = (slash == std::string::npos) ? p.substr(1) : p.substr(1, slash - 1);
@@ -1023,6 +1029,7 @@ Backend* GetMount(const String& virtualPath, String& outRelPath) {
 			std::vector<MountEntry>& m = mounts();
 			for (size_t k = 0; k < m.size(); k++) {
 				if (name == m[k].name.c_str()) {
+					if (trusted && m[k].listed) break;
 					outRelPath = String(rel.c_str());
 					return m[k].backend;
 				}
