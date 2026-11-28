@@ -500,6 +500,41 @@ static IntrinsicResult intrinsic_mountAppData(Context context, IntrinsicResult p
 	return IntrinsicResult(Value::Truth(userdisks::MountAppData(mountName, folderName)));
 }
 
+// The two mounts only the trusted interpreter may make (see "A trusted
+// interpreter" in notes/SANDBOXING.md).  file.mountHost takes a host path,
+// which would end the sandbox in anyone else's hands; it is the user's act
+// because only the user drives the trusted interpreter's UI.  file.mountBytes
+// takes a zip archive as RawData -- typically one the trusted interpreter has
+// decoded out of some container format -- and mounts it read-only.  Both are
+// refused (as an error, so trusted-code bugs are loud) whenever trusted code
+// is not what is running, before the latch as well as after: there is no
+// reason for anyone else to call them, and a host that wants to mount a host
+// path at boot does so in C++ or with -usr.
+static bool RequireTrusted(Context& context, const char* what) {
+	if (sandbox::IsTrustedRunning()) return true;
+	context.vm.RaiseRuntimeError(String(what) + ": only the trusted interpreter can do this");
+	return false;
+}
+
+static IntrinsicResult intrinsic_mountHost(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "file.mountHost")) return IntrinsicResult::Null;
+	String hostPath = context.GetVar("hostPath").ToString();
+	String mountName = context.GetVar("mountName").ToString();
+	// Remembered, like a drop: this is the user choosing a disk.
+	return IntrinsicResult(Value::Truth(userdisks::MountHostPath(mountName, hostPath, /*remember*/ true)));
+}
+
+static IntrinsicResult intrinsic_mountBytes(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "file.mountBytes")) return IntrinsicResult::Null;
+	BinaryData* data = ValueToRawData(context.GetVar("data"));
+	String mountName = context.GetVar("mountName").ToString();
+	if (data == nullptr) {
+		context.vm.RaiseRuntimeError("file.mountBytes: data must be a RawData");
+		return IntrinsicResult::Null;
+	}
+	return IntrinsicResult(Value::Truth(userdisks::MountBytes(mountName, data->bytes, data->length)));
+}
+
 static IntrinsicResult intrinsic_unmount(Context context, IntrinsicResult partialResult) {
 	String mountName = context.GetVar("mountName").ToString();
 	return IntrinsicResult(Value::Truth(userdisks::UnmountUserDisk(mountName)));
@@ -513,8 +548,11 @@ static IntrinsicResult intrinsic_droppedFiles(Context context, IntrinsicResult p
 	// Poll here as well as in the main loop, so a script that checks this
 	// between frames sees a drop without waiting for the next host tick.
 	userdisks::PollDroppedFiles();
-	const std::vector<userdisks::DroppedFile>& files = userdisks::DroppedFiles();
 	ValueList result;
+	// While the trusted interpreter is modal, drops are its input like any
+	// other: nobody else sees them, mounts them, or clears them.
+	if (sandbox::InputBlocked()) return IntrinsicResult(DynamicList(result));
+	const std::vector<userdisks::DroppedFile>& files = userdisks::DroppedFiles();
 	for (size_t i = 0; i < files.size(); i++) {
 		ValueDict entry;
 		entry.SetValue("name", files[i].name);
@@ -531,7 +569,7 @@ static IntrinsicResult intrinsic_droppedFiles(Context context, IntrinsicResult p
 // actually delivers.
 static IntrinsicResult intrinsic_dropPosition(Context context, IntrinsicResult partialResult) {
 	float x = 0.0f, y = 0.0f;
-	userdisks::DropPosition(x, y);
+	if (!sandbox::InputBlocked()) userdisks::DropPosition(x, y);
 	ValueDict pos;
 	pos.SetValue("x", Value(x));
 	pos.SetValue("y", Value(y));
@@ -540,13 +578,14 @@ static IntrinsicResult intrinsic_dropPosition(Context context, IntrinsicResult p
 
 static IntrinsicResult intrinsic_mountDropped(Context context, IntrinsicResult partialResult) {
 	userdisks::PollDroppedFiles();
+	if (sandbox::InputBlocked()) return IntrinsicResult(Value::zero);
 	Value index = context.GetVar("index");
 	String mountName = context.GetVar("mountName").ToString();
 	return IntrinsicResult(Value::Truth(userdisks::MountDropped(index.IntValue(), mountName)));
 }
 
 static IntrinsicResult intrinsic_clearDroppedFiles(Context context, IntrinsicResult partialResult) {
-	userdisks::ClearDroppedFiles();
+	if (!sandbox::InputBlocked()) userdisks::ClearDroppedFiles();
 	return IntrinsicResult::Null;
 }
 
@@ -723,6 +762,24 @@ void AddFileModuleIntrinsics() {
 	fileModule.SetValue("mountAppData", WithNote(i,
 		"Mount a folder of this application's own data as /usr or /usr2; "
 		"returns true on success"));
+
+	// Trusted interpreter only: mount a host folder or zip archive
+	i = Intrinsic::Create("");
+	i.AddParam("hostPath", "");
+	i.AddParam("mountName", "usr");
+	i.set_Code(&intrinsic_mountHost);
+	fileModule.SetValue("mountHost", WithNote(i,
+		"Mount a host folder or zip archive as /usr or /usr2, and remember it; "
+		"returns true on success.  Only the trusted interpreter may call this"));
+
+	// Trusted interpreter only: mount a zip archive held in a RawData
+	i = Intrinsic::Create("");
+	i.AddParam("data");
+	i.AddParam("mountName", "usr");
+	i.set_Code(&intrinsic_mountBytes);
+	fileModule.SetValue("mountBytes", WithNote(i,
+		"Mount a zip archive held in a RawData as /usr or /usr2, read-only; returns "
+		"true on success.  Only the trusted interpreter may call this"));
 
 	// Unmount /usr or /usr2
 	i = Intrinsic::Create("");

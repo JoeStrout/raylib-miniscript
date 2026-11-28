@@ -387,21 +387,20 @@ Worth a comment there so it stays that way.
    `file.mountHost`; stepping it inside `EndDrawing`; `env.modal`.  Then the
    in-memory read-only zip backend, for image disks.
 
-   Freezing is in: `FreezeAtLatch` / `FreezeHostMaps` in `MoreIntrinsics`,
+   Freezing: `FreezeAtLatch` / `FreezeHostMaps` (now in `src/Sandbox.cpp`),
    called where each map is built and from `file.enterSandbox`.  One visible
    consequence: raylib's constants are frozen too, so `c = raylib.WHITE;
    c[3] = 128` now raises instead of quietly changing `WHITE` for everyone.
-   The rest of step 8 is still to do.
+   The rest is described in "Step 8 notes".
 
 Steps 1 and 2 are the ones that shake out path-translation bugs while escapes
 are still cheap to fix.
 
 ### Status
 
-Steps 1 through 7 are done, including raylib's loaders and `File*` functions
-on a zip disk (see "Step B notes").  Step 7, the web build, is written but has
-**not yet been compiled or run** (see "Step 7 notes").  Of step 8, only the
-freezing of host module maps is in.
+All eight steps are done, including raylib's loaders and `File*` functions on
+a zip disk (see "Step B notes"), the web build (see "Step 7 notes"), and the
+trusted interpreter (see "Step 8 notes").
 
 Steps 1 through 4 (`src/FileSystem.{h,cpp}`, `tests/fs_tests.cpp`,
 `src/FileModule.cpp`, the raylib binding files, `src/MoreIntrinsics.cpp`,
@@ -413,7 +412,10 @@ on disks with no real files (`fs::LoaderPath`, `fs::StagedFile` and friends in
 `assets/zipdisk_loaders.ms`); step 7 (`src/HostPaths.{h,cpp}`,
 `src/UserDisks.{h,cpp}`, `src/main.cpp`, `src/MoreIntrinsics.cpp`,
 `src/loadfile.{h,cpp}`, the host write hook in `src/FileSystem.{h,cpp}`,
-`CMakeLists.txt`).
+`CMakeLists.txt`); step 8 (`src/Sandbox.{h,cpp}`, `src/InterpModule.{h,cpp}`,
+`src/RCore.cpp`, `src/FileModule.cpp`, `src/UserDisks.{h,cpp}`,
+`src/MoreIntrinsics.cpp`, `tests/interp_tests.cpp`, `tests/trusted_tests.cpp`,
+`assets/trusted_demo.ms`, `assets/trusted_browser.ms`).
 
 Step 2 had to pull the *routing* half of step 4 forward: moving Mini Micro's
 resource paths to `/hw/...` is impossible unless the raylib loaders understand
@@ -432,6 +434,144 @@ only after it.** They have to — a host application loads its own resources fro
 `/hw` during boot, before it latches. So the latch's only effect is to remove
 the fallback to the host file system for paths that name no mount. That is a
 smaller and much easier thing to reason about than two resolution modes.
+
+### Step 8 notes: the trusted interpreter
+
+**Two questions, not one.**  Before this step "sandboxed" meant one thing.  Now
+`src/Sandbox.{h,cpp}` (MiniScript-only, so `interp_tests` can link it) asks two:
+
+- `IsLatched()` -- has the latch happened?  True forever, for everyone.
+- `IsRestricted()` -- must the code running *now* stay on the disks?  Latched,
+  and not inside the trusted interpreter's slice.  `fs::IsSandboxed()` is
+  this, so every existing caller that resolves paths or refuses to hand out
+  a real one now lets trusted code through.
+
+The latch, not the restriction, governs anything whose danger is not the
+caller but what runs later: script callbacks (`SetLoadFileDataCallback` and
+the other four, and `SetTraceLogCallback`) are refused after the latch even to
+trusted code, and a callback installed before it is never invoked after it --
+a callback runs on whatever VM installed it, at whatever moment raylib
+decides, which is exactly the shape of a confused deputy.  `FreezeAtLatch`
+moved to `Sandbox.cpp` as well, which is also what fixed `interp_tests`'
+link error: `InterpModule` no longer depends on `MoreIntrinsics`.
+
+**The privilege flag is a scope, not a state.**  `sandbox::TrustScope` sets "trusted
+code is running" and restores the previous value on the way out, exceptions
+included.  Every child slice runs inside one (`ActiveChild` carries it, true
+only for the trusted handle), and so does the raylib callback bridge (false).
+So an `Interp` the trusted interpreter creates and drives runs sandboxed, and
+the trusted interpreter gets its privilege back when that child's slice ends;
+`interp_tests` checks both, and that a failing trusted slice leaks nothing.
+
+**What the handle refuses** (`RefuseForTrusted` in `InterpModule.cpp`):
+`setGlobal`, `getGlobal`, `globalMap`, `setGlobals`, `lastResult` and `dispose`
+always -- each either moves a reference across or ends the interpreter, and
+"never seedable" is simpler to reason about than "seedable until the latch".
+`load`, `loadKeepingGlobals`, `replLine`, `runUntilDone` and `stop` after the
+latch.  `stackTrace` hands back a copy.  What remains is `post`, `takeMessages`,
+`takeOutput`, `error`, `stackTrace`, and the status methods.  Messages are
+strings only, both ways, queued up to 1024 each way (`post` returns false when
+full).  The handle is rooted for the life of the process, so the host's
+pointer to it never dangles.
+
+**Its `env` is private, and that turned out to matter.**  The process-wide
+`env` map is left unfrozen (it is data), so a sandboxed program can put a
+function in it.  If the trusted interpreter's `env.post` came from there, the
+program's function would run with trusted privilege.  So the `env` intrinsic
+answers the trusted interpreter with its own map (`TrustedEnvFor`, which knows
+the trusted interpreter by its `hostData`) -- holding only `post`,
+`takeMessages` and `modal`, with no environment variables.  `env.post` and
+`env.takeMessages` also check that trusted code is what is running, so handing
+one to an untrusted child gains it nothing.  `interp_tests`' confused-deputy
+test replaces both in the shared map and checks the trusted interpreter never
+runs them.
+
+**It takes no code after the latch.**  `run` raises an error in the trusted
+interpreter once latched -- otherwise it could be pointed at a file a
+sandboxed program wrote.  `import` still works, searching the frozen boot-time
+`MS_IMPORT_PATH` (host directories the host chose), since a trusted program
+that imports its own helpers at the top would otherwise break on its first
+slice, which is normally after the latch.  A host that puts a user-writable
+directory on `MS_IMPORT_PATH` defeats this; don't.
+
+**Mounting.**  `file.mountHost(hostPath, mountName)` and
+`file.mountBytes(rawData, mountName)` raise an error unless trusted code is
+running -- before the latch too, since nobody else has a reason to call them.
+Both go through `IsUserMountName`; `mountHost` is remembered in preferences,
+like a drop; `mountBytes` mounts a zip archive read-only from memory
+(`userdisks::MountBytes`), which is all an image-disk decoder needs.
+
+**Drawing last.**  `EndFrame()` (in `RCore.cpp`, also used by `main.cpp`'s own
+loading/error screens) is what the `EndDrawing` binding now calls.  If the
+trusted interpreter has anything to run, it first puts the frame's rendering
+state back the way `BeginDrawing` leaves it -- default shader, alpha blending,
+color mask, no scissor, no wire/point mode, line width 1, no depth test, the
+screen's framebuffer, viewport, projection and modelview -- then gives the
+trusted interpreter a slice of up to 0.1 s (it normally ends sooner, at its
+`yield`), then calls raylib's `EndDrawing`.  Without the reset a program could
+leave a render texture bound and read the dialog back out of it, or a camera,
+shader, blend mode or color mask that moves, disguises or hides it.  While the
+slice runs, `BeginDrawing` and `EndDrawing` from any script are no-ops: the
+frame is not theirs to end.  One visible consequence for programs: when a
+trusted interpreter exists, state a program leaves set at `EndDrawing` (a
+texture mode it forgot to end) is ended for it.
+
+A program that never calls `EndDrawing` never presents a frame at all, so it
+cannot show anything in place of the dialog either.  Presenting *without*
+`EndDrawing` is closed off: `SwapScreenBuffer` is refused after the latch
+whenever a trusted interpreter exists, as is `PollInputEvents`, which would
+advance the input state mid-frame and make the dialog miss presses.
+
+**Taking the input.**  After each slice the host reads `env.modal`; while it
+is true (and the trusted interpreter has not stopped), every other VM sees
+neutral input: no keys down or pressed, `GetKeyPressed`/`GetCharPressed` return
+0 *without draining their queues*, no mouse buttons, wheel or delta, no
+gamepad buttons or axes, no touch points or gestures, and no dropped files
+(`file.droppedFiles` is empty and `mountDropped`/`clearDroppedFiles` do
+nothing).  Pointer *position* still reports: it is not consumed, and a program
+that cannot click can do nothing with it.  Also blocked while modal: moving,
+hiding, offsetting or scaling the pointer, which would disrupt the dialog, and
+reading the screen back (`TakeScreenshot`, `LoadImageFromScreen`,
+`rlReadScreenPixels`), which would capture whatever the dialog shows.  These
+are applied in one place, `AddTrustedInterpreterGuards`, by wrapping each
+binding's native callback after the raylib module is built, rather than by
+editing forty lambdas.
+
+**Input injection was a real hole, found here.**  `PlayAutomationEvent` writes
+input events into raylib's state, which is also the trusted interpreter's
+input.  A program could have opened the dialog, navigated it, and mounted a
+folder of its choosing -- no disguise needed.  It is refused after the latch
+whenever a trusted interpreter exists, modal or not.
+
+**Known limits**, none of them escapes:
+
+- The trusted interpreter's own `print` output and errors reach whoever holds
+  its handle (`takeOutput`, `error`).  Trusted code that wants to keep host
+  paths to itself must not print them; showing them on screen is fine, and
+  screen readback is blocked while modal (but not otherwise -- show host paths
+  only while modal).
+- `WindowShouldClose` is not blocked while modal, so with raylib's default exit
+  key a press of Esc in the dialog also asks the program to quit.  A host that
+  uses Esc in its dialog should `SetExitKey 0` before the latch.
+- The confused-deputy rules for trusted code itself still apply: call
+  intrinsics only, never methods through `Matrix` or `RawData` (unfrozen) or a
+  script function stored in a host map before the latch; and never share an
+  object with an untrusted child it is running.  The host enforces what it can
+  -- frozen maps, a private `env`, string-only messages -- and these are the
+  rest.
+- Under the trusted interpreter a path naming a mount (`/usr/...`) still
+  resolves to the mount, as it does before the latch, so trusted code cannot
+  browse a real host directory that happens to share a mount's name (on macOS
+  and Linux, the real `/usr`).
+- Program-visible window controls (`SetWindowOpacity`, `MinimizeWindow`, ...)
+  can still hide the window while the dialog is up.  That is a program being
+  obnoxious, not one mounting a disk.
+
+`assets/trusted_demo.ms` (with `assets/trusted_browser.ms` as its trusted half)
+is the manual test: it sandboxes itself, asks for a disk with U or I, counts
+the keys it sees (which stops while the dialog is modal), and has a "disguise
+mode" (D) that leaves a camera, scissor rectangle and blend mode set at the end
+of every frame and draws a fake banner -- the dialog should be unaffected.
 
 ### Step 7 notes: the web build
 
@@ -939,8 +1079,10 @@ protocol, and there was never a reason for it to open a `file:` URL.
   sounds, music from a zip disk) has not been run; see "Step B notes".
 - OBJ `.mtl` files are opened by tinyobj directly, bypassing the resolver; see
   "Step B notes".
-- The web build (step 7) has not been compiled or run; see "Step 7 notes" for
-  what to check first.
+- The window part of the trusted interpreter -- drawing last, `env.modal`
+  taking the input, the draw-state reset -- has not been run yet;
+  `assets/trusted_demo.ms` is the way to do that.  The headless parts are in
+  `interp_tests` and `trusted_tests`.  See "Step 8 notes" for its known limits.
 - Drag and drop is verified to compile and run, but the drop itself has only
   been exercised by hand — `assets/diskdrop.ms` is the way to do that.
 

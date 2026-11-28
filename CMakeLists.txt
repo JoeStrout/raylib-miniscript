@@ -69,6 +69,7 @@ set(APP_SOURCES
     src/MoreIntrinsics.cpp
     src/HttpModule.cpp
     src/InterpModule.cpp
+    src/Sandbox.cpp
     src/FileSystem.cpp
     src/HostPaths.cpp
     src/UserDisks.cpp
@@ -279,6 +280,7 @@ else()
     add_executable(fs_tests EXCLUDE_FROM_ALL
         tests/fs_tests.cpp
         src/FileSystem.cpp
+        src/Sandbox.cpp
         src/loadfile.cpp
         src/external/miniz/miniz.c
         src/RawData.cpp
@@ -318,13 +320,14 @@ else()
     #
     # Exercises the MiniScript runtime directly (two Interpreters, seeded
     # globals, shared library code) plus src/InterpModule.cpp, which depends on
-    # nothing but MiniScript -- so this needs no raylib and nothing else in src/.
+    # nothing but MiniScript and src/Sandbox.cpp -- so this needs no raylib.
     #
     #   cmake --build build --target interp_tests && ./build/interp_tests
     #---------------------------------------------------------------------------
     add_executable(interp_tests EXCLUDE_FROM_ALL
         tests/interp_tests.cpp
         src/InterpModule.cpp
+        src/Sandbox.cpp
         ${MINISCRIPT_SOURCES}
     )
 
@@ -386,6 +389,32 @@ else()
     )
     target_compile_options(handle_tests PRIVATE -O0 -g -Wall -DPLATFORM_DESKTOP -fexceptions)
     target_link_libraries(handle_tests
+        $<TARGET_PROPERTY:raylib-miniscript,LINK_LIBRARIES>
+    )
+
+    #---------------------------------------------------------------------------
+    # trusted_tests - the trusted interpreter against the real file module
+    #
+    # What Interp.createTrusted's privilege buys (host file access, mountHost,
+    # mountBytes) and that nobody else gets it.  Built like handle_tests; no
+    # window.  The Interp-side rules are in interp_tests.
+    #
+    #   cmake --build build --target trusted_tests && ./build/trusted_tests
+    #---------------------------------------------------------------------------
+    add_executable(trusted_tests EXCLUDE_FROM_ALL
+        tests/trusted_tests.cpp
+        ${HANDLE_TEST_APP_SOURCES}
+        ${MINISCRIPT_SOURCES}
+    )
+
+    target_include_directories(trusted_tests PRIVATE
+        $<TARGET_PROPERTY:raylib-miniscript,INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(trusted_tests PRIVATE
+        $<TARGET_PROPERTY:raylib-miniscript,COMPILE_DEFINITIONS>
+    )
+    target_compile_options(trusted_tests PRIVATE -O0 -g -Wall -DPLATFORM_DESKTOP -fexceptions)
+    target_link_libraries(trusted_tests
         $<TARGET_PROPERTY:raylib-miniscript,LINK_LIBRARIES>
     )
 

@@ -22,6 +22,7 @@ using namespace MiniScript;
 // Helper methods, one per Raylib module (each defined in its own .cpp file)
 void AddRAudioMethods(ValueDict& raylibModule);
 void AddRCoreMethods(ValueDict& raylibModule);
+void AddTrustedInterpreterGuards(ValueDict& raylibModule);
 void AddRLglMethods(ValueDict& raylibModule);
 void AddRModelsMethods(ValueDict& raylibModule);
 void AddRMathMethods(ValueDict& raylibModule);
@@ -65,6 +66,7 @@ void AddRaylibIntrinsics() {
 			AddRTexturesMethods(raylibModule);
 			AddConstants(raylibModule);
 			AddTypeClasses(raylibModule);
+			AddTrustedInterpreterGuards(raylibModule);   // last: wraps bindings above
 			raylibModuleValue = GCManager::NewMapFromDict(raylibModule);
 			GCManager::AddRoot(raylibModuleValue);
 			FreezeAtLatch(raylibModuleValue);

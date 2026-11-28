@@ -898,7 +898,7 @@
 |LoadRandomSequence |**count**, **min**, **max** |Get a list of count random integers between min and max (inclusive), with no values repeated |
 |UnloadRandomSequence |**sequence**=null |Does nothing; LoadRandomSequence returns an ordinary list, which needs no unloading |
 |SetTraceLogLevel |**logLevel** |Set the lowest level of raylib log message to print: LOG_ALL, LOG_TRACE, LOG_DEBUG, LOG_INFO (the default), LOG_WARNING, LOG_ERROR, LOG_FATAL or LOG_NONE |
-|SetTraceLogCallback |**callback**=null |Set custom trace log handler: a function(logLevel, text), or null to restore default logging. Not supported on web |
+|SetTraceLogCallback |**callback**=null |Set custom trace log handler: a function(logLevel, text), or null to restore default logging. Refused once sandboxed, and an earlier handler stops receiving messages then; not supported on web |
 |TraceLog |**logLevel**, **text** |Log a message at the given level (LOG_INFO, LOG_WARNING, LOG_ERROR, LOG_DEBUG...) |
 
 ## RAudio
@@ -1005,6 +1005,8 @@
 |saveRaw |**path**, **data** |Save a RawData object to a binary file.  Returns null on success, or an error. |
 |enterSandbox | |Enter sandbox mode (one-way; there is no way back) |
 |mountAppData |**mountName**="usr", **folderName** |Mount a folder of this application's own data as /usr or /usr2; returns true on success |
+|mountHost |**hostPath**="", **mountName**="usr" |Mount a host folder or zip archive as /usr or /usr2, and remember it; returns true on success.  Only the trusted interpreter may call this |
+|mountBytes |**data**, **mountName**="usr" |Mount a zip archive held in a RawData as /usr or /usr2, read-only; returns true on success.  Only the trusted interpreter may call this |
 |unmount |**mountName**="usr" |Unmount /usr or /usr2; returns true on success |
 |droppedFiles | |Files the user has dropped on the window: [{name, isDirectory}] |
 |dropPosition | |Where in the window the last drop landed: {x, y} |
@@ -1135,6 +1137,9 @@
 |Name | Parameters | Purpose |
 |-----|------------|---------|
 |create | |create a new child interpreter, with empty globals |
+|createTrusted |**source**="", **sourceName**="" |create the trusted interpreter: at most one per process, before the sandbox latch only.  It runs `source` with empty globals, unrestricted by the sandbox, and draws each frame just before it is presented.  Talk to it with post and takeMessages |
+|post |**message**="" |send a string message to the trusted interpreter, which reads it with env.takeMessages; returns false if too many are waiting |
+|takeMessages | |return and clear the list of string messages the trusted interpreter has sent with env.post |
 |dispose | |release this interpreter and its VM (an error if it is currently running) |
 |setGlobal |**name**="", **value** |set one global in the child |
 |getGlobal |**name**="" |read one global back out of the child |

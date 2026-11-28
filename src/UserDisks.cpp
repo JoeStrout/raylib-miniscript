@@ -364,6 +364,22 @@ bool MountHostPath(const String& mountName, const String& hostPath, bool remembe
 	return true;
 }
 
+bool MountBytes(const String& mountName, const unsigned char* data, long length) {
+	if (!IsUserMountName(mountName)) {
+		Log("refusing to mount /%s: only /usr and /usr2 are user disks", mountName.c_str());
+		return false;
+	}
+	if (data == nullptr || length <= 0) return false;
+	fs::Backend* backend = fs::ZipBackend::FromBytes(data, length);   // keeps its own copy
+	if (backend == nullptr) {
+		Log("those bytes are not a zip archive");
+		return false;
+	}
+	fs::Mount(mountName, backend);
+	Log("mounted /%s from %ld bytes in memory (read-only)", mountName.c_str(), length);
+	return true;
+}
+
 bool MountAppData(const String& mountName, const String& subfolder) {
 	if (!IsUserMountName(mountName)) {
 		Log("refusing to mount /%s: only /usr and /usr2 are user disks", mountName.c_str());

@@ -15,6 +15,11 @@ namespace MiniScript {
 // Add Raylib intrinsics to the global state
 void AddRaylibIntrinsics();
 
+// raylib's EndDrawing, with the trusted interpreter (if any) given its slice
+// first, so that it draws on top of the frame.  Every place the host ends a
+// frame must use this rather than EndDrawing.
+void EndFrame();
+
 // Clear native callback hooks and callback bridge state.
 void ResetRaylibCallbackBridge();
 

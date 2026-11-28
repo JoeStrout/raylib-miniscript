@@ -10,6 +10,7 @@
 //
 
 #include "FileSystem.h"
+#include "Sandbox.h"
 #include "external/miniz/miniz.h"
 
 #include <stdio.h>
@@ -60,7 +61,11 @@ static std::string& virtualCwd() {
 	return cwd;
 }
 
-static bool sandboxed = false;
+// Whether the code running right now is confined to the mounts: latched, and
+// not the trusted interpreter's slice.  Everything in this file that changes
+// behavior "once sandboxed" asks this, so trusted code sees the host file
+// system exactly as the host did before the latch.  See Sandbox.h.
+static bool Restricted() { return sandbox::IsRestricted(); }
 
 //--------------------------------------------------------------------------------
 // Diagnostics
@@ -71,8 +76,14 @@ void LogRejection(const String& path, const char* reason) {
 }
 
 bool RefuseWhenSandboxed(const char* what) {
-	if (!sandboxed) return false;
+	if (!Restricted()) return false;
 	fprintf(stderr, "[fs] refused %s: not available in sandbox mode\n", what);
+	return true;
+}
+
+bool RefuseWhenLatched(const char* what) {
+	if (!sandbox::IsLatched()) return false;
+	fprintf(stderr, "[fs] refused %s: not available after the sandbox latch\n", what);
 	return true;
 }
 
@@ -899,8 +910,9 @@ void CloseAllMounts() {
 // The latch
 //--------------------------------------------------------------------------------
 
-void EnterSandbox() { sandboxed = true; }
-bool IsSandboxed() { return sandboxed; }
+void EnterSandbox() { sandbox::Latch(); }
+bool IsSandboxed() { return Restricted(); }
+bool IsLatched() { return sandbox::IsLatched(); }
 
 //--------------------------------------------------------------------------------
 // Path string helpers
@@ -968,7 +980,7 @@ static bool FoldAbsolute(const std::string& p, const String& original, std::stri
 }
 
 bool ResolvePath(const String& path, String& outVirtualPath) {
-	if (!sandboxed) {
+	if (!Restricted()) {
 		// Host paths pass through untouched: normalizing here would mangle
 		// native separators and Windows drive letters, changing behavior for
 		// every host that does not sandbox.
@@ -1018,7 +1030,7 @@ Backend* GetMount(const String& virtualPath, String& outRelPath) {
 		}
 	}
 
-	if (!sandboxed) {
+	if (!Restricted()) {
 		// Before the latch the host is unrestricted, so a path naming no mount
 		// is simply a host path.  Removing this fallback is the *only* thing
 		// the latch does -- which is what makes the latch easy to reason about.
@@ -1048,7 +1060,7 @@ bool Resolve(const String& path, Resolved& out) {
 //--------------------------------------------------------------------------------
 
 String Cwd() {
-	if (!sandboxed) {
+	if (!Restricted()) {
 		char buf[PATH_MAX];
 		if (getcwd(buf, sizeof(buf)) == NULL) return String("");
 		return String(buf);
@@ -1057,7 +1069,7 @@ String Cwd() {
 }
 
 bool SetCwd(const String& path) {
-	if (!sandboxed) {
+	if (!Restricted()) {
 		if (path.empty()) return false;
 		return chdir(path.c_str()) == 0;
 	}
@@ -1076,7 +1088,7 @@ bool SetCwd(const String& path) {
 //--------------------------------------------------------------------------------
 
 static bool IsVirtualRoot(const String& virtualPath) {
-	return sandboxed && strcmp(virtualPath.c_str(), "/") == 0;
+	return Restricted() && strcmp(virtualPath.c_str(), "/") == 0;
 }
 
 bool GetInfo(const String& path, FileInfo& outInfo) {

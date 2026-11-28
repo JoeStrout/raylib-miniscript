@@ -15,6 +15,9 @@
 #include "miniscript.h"
 #include "macros.h"
 #include "Profiler.h"
+#include "Sandbox.h"
+#include "InterpModule.h"
+#include "rlgl.h"
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
@@ -697,6 +700,9 @@ static bool InvokeMiniScriptCallback(Value callback, ValueList args, Value* outR
 	// raises a runtime error, RunFunction surfaces it on the outer run (which
 	// then stops and reports it); we still return true here, having handled the
 	// call, so raylib does not also run its C fallback path.
+	// Whatever VM the callback belongs to, it is not the trusted interpreter's
+	// slice -- even if raylib happens to call back while that slice is running.
+	sandbox::TrustScope untrusted(false);
 	Value result = g_callbackBridgeState.interpreter.RunFunction(callback, args);
 	if (outResult != nullptr) *outResult = result;
 	return true;
@@ -788,7 +794,9 @@ static void MiniScriptTraceLogBridge(int logLevel, const char* text, va_list arg
 	// which are real host paths (or fs's marked paths).  Once sandboxed, none
 	// of those may reach script, so the messages go to stderr instead -- the
 	// same place fs logs its rejections.
-	if (fs::IsSandboxed()) {
+	// (The latch, not IsSandboxed: a message raised during the trusted
+	// interpreter's slice must not run a script callback either.)
+	if (fs::IsLatched()) {
 		fprintf(stderr, "[raylib:%d] %s\n", logLevel, message.c_str());
 		return;
 	}
@@ -847,6 +855,148 @@ static bool VirtualPair(Value src, Value dst, bool srcWritable, fs::Resolved& rs
 	return fs::Exists(rs.virtualPath, isDir) && !isDir;
 }
 
+//--------------------------------------------------------------------------------
+// The trusted interpreter's frame
+//--------------------------------------------------------------------------------
+//
+// The trusted interpreter (Interp.createTrusted) draws last, just before the
+// frame is presented, so nothing a sandboxed program draws can cover it.  This
+// is done here, under EndDrawing, rather than from any frame loop, because a
+// program can call EndDrawing itself; and all the frame's rendering state is
+// put back to BeginDrawing's first, because a program could otherwise leave a
+// render texture bound (and read the trusted interpreter's drawing back out of
+// it), a 2D camera that moves it off screen, a shader that disguises it, or a
+// color mask that hides it.
+
+static void ResetDrawStateForTrusted() {
+	rlDrawRenderBatchActive();       // the program's drawing goes out as it was
+	EndShaderMode();
+	EndBlendMode();
+	rlEnableColorBlend();
+	rlColorMask(true, true, true, true);
+	EndScissorMode();
+	rlDisableWireMode();
+	rlDisablePointMode();
+	rlSetLineWidth(1.0f);
+	rlDisableDepthTest();
+	rlEnableDepthMask();
+	rlEnableBackfaceCulling();
+	// Back to the screen's framebuffer, with its viewport, projection and
+	// modelview -- harmless when no texture mode is active.
+	EndTextureMode();
+}
+
+void EndFrame() {
+	if (TrustedSliceInProgress()) return;
+	if (TrustedWantsSlice()) {
+		ResetDrawStateForTrusted();
+		StepTrustedInterpreter();
+		rlDrawRenderBatchActive();
+	} else if (HasTrustedInterpreter()) {
+		StepTrustedInterpreter();   // nothing to run; clears a stale env.modal
+	}
+	EndDrawing();
+}
+
+//--------------------------------------------------------------------------------
+// Guards for the trusted interpreter
+//--------------------------------------------------------------------------------
+//
+// Applied to the finished raylib module by AddTrustedInterpreterGuards, by
+// wrapping each binding's native code rather than editing every lambda, so the
+// whole list is in one place.  All of them are inert unless the host created a
+// trusted interpreter.
+
+// While the trusted interpreter is modal, input belongs to it.  Every other VM
+// sees nothing pressed, nothing typed, and nothing moved -- and in particular
+// does not drain GetKeyPressed / GetCharPressed, which would swallow the
+// dialog's keystrokes.  Pointer *position* is left alone: it is not consumed,
+// and a program that cannot click cannot do anything with it.
+//
+// Also blocked while modal: moving, hiding or rescaling the pointer, which
+// would disrupt the dialog, and reading the screen back, which would capture
+// whatever the dialog is showing (it may show host paths to the user).
+enum class Neutral { False, True, Zero, ZeroVector, EmptyList, Null };
+
+static Value NeutralValue(Neutral n) {
+	switch (n) {
+		case Neutral::False: return Value::zero;
+		case Neutral::True: return Value::one;
+		case Neutral::Zero: return Value::zero;
+		case Neutral::ZeroVector: {
+			ValueDict v;
+			v.SetValue(CACHED_KEY("x"), Value::zero);
+			v.SetValue(CACHED_KEY("y"), Value::zero);
+			return DynamicMap(v);
+		}
+		case Neutral::EmptyList: return Value::make_list(0);
+		case Neutral::Null: break;
+	}
+	return Value::Null;
+}
+
+static void WrapBinding(ValueDict& raylibModule, const char* name,
+		std::function<bool()> blocked, Neutral neutral, const char* logWhat) {
+	Value f = raylibModule.Lookup(Value(name), Value::Null);
+	if (f.Type() != ValueType::Function) {
+		fprintf(stderr, "AddTrustedInterpreterGuards: no binding %s\n", name);
+		return;
+	}
+	FuncDef def = f.FunctionDef();
+	NativeCallbackDelegate original = def.NativeCallback();
+	def.set_NativeCallback([original, blocked, neutral, logWhat](Context context, IntrinsicResult partialResult) {
+		if (partialResult.Done() && blocked()) {
+			if (logWhat != nullptr) fprintf(stderr, "[sandbox] refused %s: a trusted interpreter is protected\n", logWhat);
+			return IntrinsicResult(NeutralValue(neutral));
+		}
+		return original(context, partialResult);
+	});
+}
+
+void AddTrustedInterpreterGuards(ValueDict& raylibModule) {
+	auto modal = []() { return sandbox::InputBlocked(); };
+	struct { const char* name; Neutral neutral; } inputs[] = {
+		{"IsKeyPressed", Neutral::False}, {"IsKeyPressedRepeat", Neutral::False},
+		{"IsKeyDown", Neutral::False}, {"IsKeyReleased", Neutral::False},
+		{"IsKeyUp", Neutral::True},
+		{"GetKeyPressed", Neutral::Zero}, {"GetCharPressed", Neutral::Zero},
+		{"IsGamepadButtonPressed", Neutral::False}, {"IsGamepadButtonDown", Neutral::False},
+		{"IsGamepadButtonReleased", Neutral::False}, {"IsGamepadButtonUp", Neutral::True},
+		{"GetGamepadButtonPressed", Neutral::Zero}, {"GetGamepadAxisMovement", Neutral::Zero},
+		{"IsMouseButtonPressed", Neutral::False}, {"IsMouseButtonDown", Neutral::False},
+		{"IsMouseButtonReleased", Neutral::False}, {"IsMouseButtonUp", Neutral::True},
+		{"GetMouseDelta", Neutral::ZeroVector}, {"GetMouseWheelMove", Neutral::Zero},
+		{"GetMouseWheelMoveV", Neutral::ZeroVector},
+		{"GetTouchPointCount", Neutral::Zero},
+		{"IsGestureDetected", Neutral::False}, {"GetGestureDetected", Neutral::Zero},
+		{"GetGestureHoldDuration", Neutral::Zero}, {"GetGestureDragVector", Neutral::ZeroVector},
+		{"GetGestureDragAngle", Neutral::Zero}, {"GetGesturePinchVector", Neutral::ZeroVector},
+		{"GetGesturePinchAngle", Neutral::Zero},
+		{"IsFileDropped", Neutral::False}, {"LoadDroppedFiles", Neutral::EmptyList},
+		{"SetMousePosition", Neutral::Null}, {"SetMouseOffset", Neutral::Null},
+		{"SetMouseScale", Neutral::Null}, {"DisableCursor", Neutral::Null},
+		{"HideCursor", Neutral::Null},
+		{"TakeScreenshot", Neutral::Null}, {"LoadImageFromScreen", Neutral::Null},
+		{"rlReadScreenPixels", Neutral::Null},
+	};
+	for (auto& in : inputs) WrapBinding(raylibModule, in.name, modal, in.neutral, nullptr);
+
+	// Refused outright once latched (to all but the trusted interpreter),
+	// whenever there is one -- modal or not:
+	// - PlayAutomationEvent injects input events, and the trusted
+	//   interpreter's UI reads the same input state, so a program could
+	//   drive it: open it, browse, and mount a folder of its own choosing.
+	// - SwapScreenBuffer presents a frame without going through EndDrawing,
+	//   so without the trusted interpreter on top: a program could show a
+	//   disguise most of the time while the real dialog took the clicks.
+	// - PollInputEvents mid-frame advances the input state, so the trusted
+	//   interpreter would miss presses.
+	auto protectedTrusted = []() { return sandbox::IsRestricted() && sandbox::HasTrusted(); };
+	WrapBinding(raylibModule, "PlayAutomationEvent", protectedTrusted, Neutral::Null, "PlayAutomationEvent");
+	WrapBinding(raylibModule, "SwapScreenBuffer", protectedTrusted, Neutral::Null, "SwapScreenBuffer");
+	WrapBinding(raylibModule, "PollInputEvents", protectedTrusted, Neutral::Null, "PollInputEvents");
+}
+
 void AddRCoreMethods(ValueDict& raylibModule) {
 	Intrinsic i;
 
@@ -854,6 +1004,9 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 
 	i = Intrinsic::Create("");
 	i.set_Code(INTRINSIC_LAMBDA {
+		// The trusted interpreter draws inside a frame someone else began; see
+		// EndFrame.
+		if (TrustedSliceInProgress()) return IntrinsicResult::Null;
 		BeginDrawing();
 		SetDrawingActive(true);
 		return IntrinsicResult::Null;
@@ -863,11 +1016,14 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 
 	i = Intrinsic::Create("");
 	i.set_Code(INTRINSIC_LAMBDA {
+		// Inside the trusted interpreter's slice the frame is not its to end:
+		// the EndFrame that is running it presents the frame when it returns.
+		if (TrustedSliceInProgress()) return IntrinsicResult::Null;
 		{
 			// EndDrawing also waits out the frame for SetTargetFPS; in profile
 			// mode, charge that to this call rather than to the code after it.
 			profiler::TimedScope timed("raylib.EndDrawing");
-			EndDrawing();
+			EndFrame();
 		}
 		// The batch is flushed, so nothing refers to a collected resource now:
 		// the best moment to unload any the collector has queued.
@@ -3090,7 +3246,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i = Intrinsic::Create("");
 	i.AddParam("callback", Value::Null);
 	i.set_Code(INTRINSIC_LAMBDA {
-		if (fs::RefuseWhenSandboxed("SetLoadFileDataCallback")) return IntrinsicResult::Null;
+		if (fs::RefuseWhenLatched("SetLoadFileDataCallback")) return IntrinsicResult::Null;
 	#ifdef PLATFORM_WEB
 		PrintWebNotSupported("SetLoadFileDataCallback");
 		return IntrinsicResult::Null;
@@ -3124,7 +3280,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i = Intrinsic::Create("");
 	i.AddParam("callback", Value::Null);
 	i.set_Code(INTRINSIC_LAMBDA {
-		if (fs::RefuseWhenSandboxed("SetSaveFileDataCallback")) return IntrinsicResult::Null;
+		if (fs::RefuseWhenLatched("SetSaveFileDataCallback")) return IntrinsicResult::Null;
 	#ifdef PLATFORM_WEB
 		PrintWebNotSupported("SetSaveFileDataCallback");
 		return IntrinsicResult::Null;
@@ -3158,7 +3314,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i = Intrinsic::Create("");
 	i.AddParam("callback", Value::Null);
 	i.set_Code(INTRINSIC_LAMBDA {
-		if (fs::RefuseWhenSandboxed("SetLoadFileTextCallback")) return IntrinsicResult::Null;
+		if (fs::RefuseWhenLatched("SetLoadFileTextCallback")) return IntrinsicResult::Null;
 	#ifdef PLATFORM_WEB
 		PrintWebNotSupported("SetLoadFileTextCallback");
 		return IntrinsicResult::Null;
@@ -3191,7 +3347,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i = Intrinsic::Create("");
 	i.AddParam("callback", Value::Null);
 	i.set_Code(INTRINSIC_LAMBDA {
-		if (fs::RefuseWhenSandboxed("SetSaveFileTextCallback")) return IntrinsicResult::Null;
+		if (fs::RefuseWhenLatched("SetSaveFileTextCallback")) return IntrinsicResult::Null;
 	#ifdef PLATFORM_WEB
 		PrintWebNotSupported("SetSaveFileTextCallback");
 		return IntrinsicResult::Null;
@@ -4125,7 +4281,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i.AddParam("callback", Value::Null);
 	i.set_Code(INTRINSIC_LAMBDA {
 		// raylib's messages carry real host paths; see MiniScriptTraceLogBridge.
-		if (fs::RefuseWhenSandboxed("SetTraceLogCallback")) return IntrinsicResult::Null;
+		if (fs::RefuseWhenLatched("SetTraceLogCallback")) return IntrinsicResult::Null;
 	#ifdef PLATFORM_WEB
 		PrintWebNotSupported("SetTraceLogCallback");
 		return IntrinsicResult::Null;

@@ -12,6 +12,7 @@
 #include "miniscript.h"
 #include "macros.h"
 #include "loadfile.h"
+#include "InterpModule.h"
 #include <map>
 #include <set>
 #include <string>
@@ -194,6 +195,12 @@ static IntrinsicResult intrinsic_env(Context context, IntrinsicResult partialRes
 	// unlike MS1, assigning to a member of this map from script does NOT
 	// propagate to the OS environment (MS2 dropped the map assign-override
 	// hook); host code changes the OS env via setEnvVar().
+	// The trusted interpreter gets a map of its own instead.  This map is
+	// shared by every other VM and deliberately left unfrozen, so anything in
+	// it may have been put there by a sandboxed program -- and a function
+	// found here and called by trusted code would run with its privilege.
+	Value trustedEnv = TrustedEnvFor(context);
+	if (!trustedEnv.IsNull()) return IntrinsicResult(trustedEnv);
 	envMapRef();
 	return IntrinsicResult(envMapValue);
 }
@@ -299,22 +306,6 @@ void FreezeImportPath() {
 		dirs.push_back(dir);
 	}
 	importPathFrozen = true;
-}
-
-// Every registered map is a GC root already, so this list need not be.
-static std::vector<Value>& mapsToFreeze() {
-	static std::vector<Value> maps;
-	return maps;
-}
-
-void FreezeAtLatch(const Value& map) {
-	if (fs::IsSandboxed()) map.Freeze();
-	else mapsToFreeze().push_back(map);
-}
-
-void FreezeHostMaps() {
-	for (const Value& map : mapsToFreeze()) map.Freeze();
-	mapsToFreeze().clear();
 }
 
 //--------------------------------------------------------------------------------
@@ -740,6 +731,14 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 		return IntrinsicResult::Null;
 	}
 	if (!path.EndsWith(".ms")) path += ".ms";
+	// The trusted interpreter's code is whatever it was given before the latch,
+	// and nothing after: `run` would replace it with a file, which (being read
+	// with the trusted interpreter's privilege) could be one a sandboxed
+	// program wrote.
+	if (sandbox::IsLatched() && sandbox::IsTrustedRunning()) {
+		context.vm.RaiseRuntimeError("run: not available to trusted code after the sandbox latch");
+		return IntrinsicResult::Null;
+	}
 	if (fs::IsSandboxed()) return RunSandboxed(context, path);
 
 	long fetchId = nextRunFetchId++;
@@ -764,6 +763,14 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 	String path = context.GetVar("path").ToString();
 	if (path.empty()) {
 		context.vm.RaiseRuntimeError("run: path required");
+		return IntrinsicResult::Null;
+	}
+	// The trusted interpreter's code is whatever it was given before the latch,
+	// and nothing after: `run` would replace it with a file, which (being read
+	// with the trusted interpreter's privilege) could be one a sandboxed
+	// program wrote.
+	if (sandbox::IsLatched() && sandbox::IsTrustedRunning()) {
+		context.vm.RaiseRuntimeError("run: not available to trusted code after the sandbox latch");
 		return IntrinsicResult::Null;
 	}
 	if (fs::IsSandboxed()) return RunSandboxed(context, path);

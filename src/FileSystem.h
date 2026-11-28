@@ -232,7 +232,16 @@ void CloseAllMounts();
 // flip, during boot, the host is unrestricted and establishes its mounts; after
 // it, every path argument from script is virtual, forever.
 void EnterSandbox();
+
+// True when the code running right now is confined to the mounted disks: the
+// latch has happened, and we are not inside the trusted interpreter's time
+// slice (see "A trusted interpreter" in notes/SANDBOXING.md, and Sandbox.h).
+// This is the question nearly every caller means.
 bool IsSandboxed();
+
+// True forever after the latch, whoever is running.  For the few things that
+// nobody -- trusted code included -- may do after it.
+bool IsLatched();
 
 //--------------------------------------------------------------------------------
 // Path resolution
@@ -511,6 +520,11 @@ void LogRejection(const String& path, const char* reason);
 // script replace raylib's file I/O underneath the resolver.  Logs the refusal
 // on the way out, so a mysterious no-op is findable.
 bool RefuseWhenSandboxed(const char* what);
+
+// The same, but refusing after the latch even to trusted code: for entry points
+// whose danger is not the caller but whatever runs later (a script callback
+// raylib will invoke from inside some other VM's call, for instance).
+bool RefuseWhenLatched(const char* what);
 
 // The passthrough backend used when not sandboxed.  Exposed for tests.
 Backend* PassthroughBackend();

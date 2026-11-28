@@ -116,6 +116,10 @@ bool IsUserMountName(const String& name);
 // restore or a command-line argument.
 bool MountHostPath(const String& mountName, const String& hostPath, bool remember);
 
+// Mount a zip archive held in memory as /usr or /usr2, read-only.  The bytes
+// are copied.  Not remembered: there is no host path to remember.
+bool MountBytes(const String& mountName, const unsigned char* data, long length);
+
 // Mount <app data dir>/<subfolder> as /usr or /usr2, creating it if needed.
 // subfolder must be a single path component: no separators, no "..", no leading
 // dot.  Script may call this, and it stays safe because the *root* is chosen by

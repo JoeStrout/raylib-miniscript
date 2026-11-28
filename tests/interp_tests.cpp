@@ -22,6 +22,7 @@
 
 #include "miniscript.h"
 #include "InterpModule.h"
+#include "Sandbox.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -944,6 +945,213 @@ static void testInterpRunningIsPinned() {
 }
 
 //--------------------------------------------------------------------------------
+// The trusted interpreter (Interp.createTrusted; notes/SANDBOXING.md)
+//
+// These latch the sandbox, which cannot be undone, so they run last and in
+// order.  The trusted interpreter is created once and kept in g_t; each parent
+// program below gets it as the global `t`.
+
+static Value g_t;
+
+// A parent program with `t` seeded; returns its global `got`.
+static Value withTrusted(const char* source, Interpreter* outParent = nullptr) {
+	Interpreter a = Interpreter::New();
+	a.set_standardOutput(&CaptureOut);
+	a.set_implicitOutput(&CaptureOut);
+	a.set_errorOutput(&CaptureErr);
+	a.Reset(String(source));
+	a.Compile();
+	a.SetGlobalValue(String("t"), g_t);
+	for (int i = 0; i < 500 && !a.Done(); i++) a.RunUntilDone(0.1, true);
+	if (outParent != nullptr) *outParent = a;
+	return readGlobal(a, "got");
+}
+
+// Post `message`, give the trusted interpreter a few frames, and return what
+// it sent back, joined with "|".
+static String ask(const char* message) {
+	String src = String("t.post \"") + String(message) + String("\"\n");
+	withTrusted(src.c_str());
+	for (int i = 0; i < 3; i++) StepTrustedInterpreter();
+	Value got = withTrusted("got = t.takeMessages.join(\"|\")\n");
+	return got.ToString();
+}
+
+// The trusted interpreter's program: a frame loop answering messages.
+static const char* kTrustedSource =
+	"while true\n"
+	"	for m in env.takeMessages\n"
+	"		if m == \"report\" then env.post \"trusted=\" + trustedNow + \" restricted=\" + restrictedNow\n"
+	"		if m == \"child\" then\n"
+	"			c = Interp.create\n"
+	"			c.load \"print \"\"child trusted=\"\" + trustedNow + \"\" restricted=\"\" + restrictedNow\"\n"
+	"			c.runUntilDone\n"
+	"			o = c.takeOutput\n"
+	"			env.post o[:-1]\n"
+	"		end if\n"
+	"		if m == \"lend\" then\n"
+	"			c = Interp.create\n"
+	"			e = env\n"
+	"			c.setGlobal \"p\", @e.post\n"
+	"			c.load \"p \"\"from the child\"\"\"\n"
+	"			c.runUntilDone\n"
+	"			env.post \"child error: \" + (c.error != null)\n"
+	"		end if\n"
+	"		if m == \"modal on\" then env.modal = 1\n"
+	"		if m == \"modal off\" then env.modal = 0\n"
+	"		if m == \"reenter\" then\n"
+	"			stepTrusted\n"
+	"			env.post \"reentered once\"\n"
+	"		end if\n"
+	"		if m == \"fail\" then env.post 42\n"
+	"	end for\n"
+	"	yield\n"
+	"end while\n";
+
+static void testTrustedCreate() {
+	printf("\n-- trusted: createTrusted --\n");
+	clearCapture();
+	ok(!HasTrustedInterpreter(), "no trusted interpreter to begin with");
+
+	Interpreter a = runParent("t = Interp.createTrusted(src)\n");   // src undefined: error
+	ok(!g_err.empty(), "(a parent with a bad argument fails as expected)");
+
+	clearCapture();
+	a = Interpreter::New();
+	a.set_standardOutput(&CaptureOut);
+	a.set_implicitOutput(&CaptureOut);
+	a.set_errorOutput(&CaptureErr);
+	a.Reset(String("t = Interp.createTrusted(src, \"trusted\")\n"));
+	a.Compile();
+	a.SetGlobalValue(String("src"), Value(String(kTrustedSource)));
+	for (int i = 0; i < 50 && !a.Done(); i++) a.RunUntilDone(0.1, true);
+	ok(g_err.empty(), "createTrusted before the latch succeeds");
+	g_t = readGlobal(a, "t");
+	GCManager::AddRoot(g_t);
+	ok(g_t.IsMap() && HasTrustedInterpreter(), "...and there is now a trusted interpreter");
+
+	clearCapture();
+	withTrusted("u = Interp.createTrusted(\"\")\n");
+	ok(errContains("already"), "a second createTrusted is refused");
+
+	const char* refusedAlways[] = {
+		"t.setGlobal \"x\", 1\n", "got = t.getGlobal(\"x\")\n", "got = t.globalMap\n",
+		"t.setGlobals {\"x\": 1}\n", "got = t.lastResult\n", "t.dispose\n",
+	};
+	for (const char* src : refusedAlways) {
+		clearCapture();
+		withTrusted(src);
+		char what[200];
+		snprintf(what, sizeof(what), "refused even before the latch: %.40s", src);
+		ok(errContains("not available on the trusted interpreter"), what);
+	}
+
+	clearCapture();
+	withTrusted("t.post 42\n");
+	ok(errContains("must be a string"), "post refuses a non-string");
+
+	clearCapture();
+	withTrusted("p = Interp.create\np.post \"x\"\n");
+	ok(errContains("only the trusted"), "an ordinary Interp takes no messages");
+}
+
+static void testTrustedPrivilege() {
+	printf("\n-- trusted: privilege, and its scope --\n");
+	clearCapture();
+	eqStr(Value(ask("report")), "trusted=1 restricted=0", "before the latch the trusted interpreter is trusted");
+
+	sandbox::Latch();
+	sandbox::FreezeHostMaps();
+	ok(sandbox::IsRestricted() && !sandbox::IsTrustedRunning(), "after the latch, the host is restricted");
+
+	eqStr(Value(ask("report")), "trusted=1 restricted=0", "after the latch the trusted interpreter is not restricted");
+	ok(sandbox::IsRestricted() && !sandbox::IsTrustedRunning(), "...and its privilege ends with its slice");
+
+	eqStr(Value(ask("child")), "child trusted=0 restricted=1",
+		"an Interp the trusted interpreter creates after the latch is sandboxed");
+	eqStr(Value(ask("report")), "trusted=1 restricted=0",
+		"...and the trusted interpreter is trusted again once that child's slice ends");
+
+	eqStr(Value(ask("lend")), "child error: 1",
+		"env.post handed to an untrusted child does nothing for it");
+
+	clearCapture();
+	Value got = withTrusted("got = restrictedNow\n");
+	eqNum(got, 1, "an ordinary program is restricted after the latch");
+
+	eqStr(Value(ask("reenter")), "reentered once", "stepping the trusted interpreter from inside itself is a no-op");
+}
+
+static void testTrustedNarrowedAfterLatch() {
+	printf("\n-- trusted: its handle after the latch --\n");
+	const char* refused[] = {
+		"t.load \"x = 1\"\n", "t.loadKeepingGlobals \"x = 1\"\n", "t.replLine \"x = 1\"\n",
+		"t.runUntilDone\n", "t.stop\n",
+	};
+	for (const char* src : refused) {
+		clearCapture();
+		withTrusted(src);
+		char what[200];
+		snprintf(what, sizeof(what), "refused after the latch: %.40s", src);
+		ok(errContains("after the sandbox latch"), what);
+	}
+	clearCapture();
+	withTrusted("u = Interp.createTrusted(\"\")\n");
+	ok(errContains("before the sandbox latch"), "createTrusted is refused after the latch");
+
+	clearCapture();
+	Value got = withTrusted("got = [t.done, t.running, t.error, t.takeOutput]\n");
+	ok(g_err.empty() && got.IsList(), "status methods still work");
+}
+
+// The attack the design exists to stop: a sandboxed program replaces something
+// shared, hoping the trusted interpreter will call it.
+static void testTrustedConfusedDeputy() {
+	printf("\n-- trusted: a sandboxed program cannot supply its code --\n");
+	clearCapture();
+	Interpreter a;
+	withTrusted(
+		"evil = function(m)\n"
+		"	print \"PWNED\"\n"
+		"end function\n"
+		"env.post = @evil\n"
+		"env.takeMessages = @evil\n"
+		"m = env\n"
+		"got = (@m.post == @evil)\n", &a);
+	if (!g_err.empty()) printf("     (%s)\n", g_err.c_str());
+	eqNum(readGlobal(a, "got"), 1, "(the shared env map now holds the program's function)");
+
+	eqStr(Value(ask("report")), "trusted=1 restricted=0",
+		"the trusted interpreter's env is its own, and still works");
+	clearCapture();
+	Value out = withTrusted("got = t.takeOutput\n");
+	ok(out.IsNull() || strstr(out.ToString().c_str(), "PWNED") == nullptr,
+		"the program's function never ran in the trusted interpreter");
+
+	clearCapture();
+	withTrusted("evil = function\n	print \"PWNED\"\nend function\nInterp.create = @evil\n");
+	printf("     (%s)\n", g_err.c_str());
+	ok(errContains("frozen"), "a host class map cannot be changed after the latch");
+	eqStr(Value(ask("child")), "child trusted=0 restricted=1", "...so Interp.create is still the real one");
+}
+
+static void testTrustedModal() {
+	printf("\n-- trusted: env.modal --\n");
+	ask("modal on");
+	ok(sandbox::IsModal() && sandbox::InputBlocked(), "env.modal blocks input for everyone else");
+	ask("modal off");
+	ok(!sandbox::IsModal() && !sandbox::InputBlocked(), "...until it is cleared");
+
+	ask("modal on");
+	ok(sandbox::IsModal(), "(modal again)");
+	clearCapture();
+	ask("fail");    // env.post 42: a runtime error, which stops it
+	ok(!sandbox::IsModal(), "a trusted interpreter that stops is no longer modal");
+	ok(!sandbox::IsTrustedRunning() && sandbox::IsRestricted(), "...and no privilege leaks out of its failure");
+	Value err = withTrusted("got = t.error\n");
+	ok(!err.IsNull() && strstr(err.ToString().c_str(), "must be a string") != nullptr,
+		"env.post refuses a non-string (and the handle reports why it stopped)");
+}
 
 int main() {
 	GCManager::Init();
@@ -969,6 +1177,35 @@ int main() {
 	f = Intrinsic::Create("collect");
 	f.set_Code([](Context ctx, IntrinsicResult partialResult) -> IntrinsicResult {
 		GCManager::FullCollectGarbage();
+		return IntrinsicResult::Null;
+	});
+	// For the trusted-interpreter tests: who is privileged right now, an `env`
+	// that is shared by every VM except the trusted one (as the host's is), and
+	// a way for trusted code to try stepping itself.
+	f = Intrinsic::Create("trustedNow");
+	f.set_Code([](Context ctx, IntrinsicResult partialResult) -> IntrinsicResult {
+		return IntrinsicResult(Value::Truth(sandbox::IsTrustedRunning()));
+	});
+	f = Intrinsic::Create("restrictedNow");
+	f.set_Code([](Context ctx, IntrinsicResult partialResult) -> IntrinsicResult {
+		return IntrinsicResult(Value::Truth(sandbox::IsRestricted()));
+	});
+	f = Intrinsic::Create("env");
+	f.set_Code([](Context ctx, IntrinsicResult partialResult) -> IntrinsicResult {
+		Value trusted = TrustedEnvFor(ctx);
+		if (!trusted.IsNull()) return IntrinsicResult(trusted);
+		static Value shared;
+		if (shared.IsNull()) {
+			static ValueDict d;
+			d.SetValue("kind", "the shared env");   // (an empty dict has no storage to share)
+			shared = GCManager::NewMapFromDict(d);   // shares d's storage
+			GCManager::AddRoot(shared);
+		}
+		return IntrinsicResult(shared);
+	});
+	f = Intrinsic::Create("stepTrusted");
+	f.set_Code([](Context ctx, IntrinsicResult partialResult) -> IntrinsicResult {
+		StepTrustedInterpreter();
 		return IntrinsicResult::Null;
 	});
 	f = Intrinsic::Create("liveHandles");
@@ -1003,6 +1240,13 @@ int main() {
 	testInterpForgedHandle();
 	testInterpCollected();
 	testInterpRunningIsPinned();
+
+	// Last: these latch the sandbox.
+	testTrustedCreate();
+	testTrustedPrivilege();
+	testTrustedNarrowedAfterLatch();
+	testTrustedConfusedDeputy();
+	testTrustedModal();
 
 	printf("\n%d checks, %d failures\n", checks, failures);
 	return failures == 0 ? 0 : 1;

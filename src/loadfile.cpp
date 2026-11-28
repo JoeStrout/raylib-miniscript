@@ -170,8 +170,11 @@ static unsigned char* HostLoadFileData(const char* path, int* size) {
 	}
 	if (!UnmarkedAllowed(path)) return nullptr;
 	// A script's callback would see a real path; once sandboxed, it does not
-	// get to (and could only have been installed before the latch).
-	if (scriptDataHook != nullptr && !fs::IsSandboxed()) return scriptDataHook(path, size);
+	// get to (and could only have been installed before the latch).  The latch
+	// itself, not IsSandboxed: a load made by trusted code must not run a
+	// script function either, since the callback runs on whatever VM installed
+	// it, with the trusted interpreter's privilege still in force.
+	if (scriptDataHook != nullptr && !fs::IsLatched()) return scriptDataHook(path, size);
 	return DefaultLoadFileData(path, size);
 }
 
@@ -189,7 +192,7 @@ static char* HostLoadFileText(const char* path) {
 		return result;
 	}
 	if (!UnmarkedAllowed(path)) return nullptr;
-	if (scriptTextHook != nullptr && !fs::IsSandboxed()) return scriptTextHook(path);
+	if (scriptTextHook != nullptr && !fs::IsLatched()) return scriptTextHook(path);
 	return DefaultLoadFileText(path);
 }
 

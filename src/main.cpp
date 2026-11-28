@@ -370,7 +370,7 @@ void MainLoop() {
 			DrawText("Check console for output", 10, 50, 10, GRAY);
 		}
 
-		EndDrawing();
+		EndFrame();   // the trusted interpreter, if any, draws on top
 	}
 }
 

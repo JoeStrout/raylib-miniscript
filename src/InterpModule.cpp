@@ -4,22 +4,26 @@
 //
 //  Step 2 of notes/HOSTING_MS.md: the `Interp` class -- a MiniScript-visible
 //  handle on a second Interpreter, which a script can seed, feed source to,
-//  run in time slices, and stop.  Mini Micro 2's shell is built on this; see
-//  that note for why an `eval` intrinsic is not enough.
+//  run in time slices, and stop.  A shell that runs user programs is built on
+//  this; see that note for why an `eval` intrinsic is not enough.  It also
+//  provides the trusted interpreter (see notes/SANDBOXING.md).
 //
 //  Nothing here is registered unless the host calls AddInterpIntrinsics(), so a
 //  host with no use for child interpreters sees no new globals.  This host does
-//  call it (unless built with MS_ENABLE_INTERP=OFF): Mini Micro 2 is the stock
-//  binary plus a tree of MiniScript, and its shell needs Interp.
+//  call it (unless built with MS_ENABLE_INTERP=OFF), so that an application
+//  written entirely in MiniScript can use it with the stock binary.
 //
-//  This file deliberately depends on nothing but MiniScript -- no raylib, none
-//  of the rest of src/ -- so that tests/interp_tests.cpp can exercise it.
+//  This file deliberately depends on nothing but MiniScript (and Sandbox.cpp,
+//  which depends on nothing else either) -- no raylib, none of the rest of
+//  src/ -- so that tests/interp_tests.cpp can exercise it.
 //
 
 #include "InterpModule.h"
-#include "MoreIntrinsics.h"
+#include "Sandbox.h"
 #include "miniscript.h"
 #include "macros.h"
+#include <stdio.h>
+#include <vector>
 
 namespace MiniScript {
 
@@ -61,12 +65,19 @@ struct InterpHandle {
 	int running = 0;		// ActiveChild nesting depth
 	bool disposed = false;
 
+	// The trusted interpreter only (see "The trusted interpreter" below).
+	bool trusted = false;
+	Value envMap;					// its private `env`
+	std::vector<String> inbox;		// posted to it; drained by env.takeMessages
+	std::vector<String> outbox;		// posted by it; drained by takeMessages
+
 	InterpHandle();
 	~InterpHandle();
 	void Dispose();
 
 	static void MarkRoots(void* userData) {
 		InterpHandle* h = (InterpHandle*)userData;
+		GCManager::Mark(h->envMap);
 		if (IsNull(h->interp)) return;
 		GCManager::Mark(h->interp.Error());
 		GCManager::Mark(h->interp.lastImplicitResult());
@@ -115,10 +126,17 @@ static InterpHandle* HandleOf(Value self) {
 // child of its own nests correctly.
 static InterpHandle* g_activeChild = nullptr;
 
+//
+// It is also where privilege is decided.  Every slice of every child runs
+// inside one of these, and the TrustScope it carries is true only for the
+// trusted interpreter: so an untrusted child that the trusted interpreter
+// creates and drives runs sandboxed, and the trusted interpreter's privilege
+// returns when that child's slice ends -- exceptions included.
 struct ActiveChild {
 	InterpHandle* h;
 	InterpHandle* prev;
-	ActiveChild(InterpHandle* h) : h(h), prev(g_activeChild) {
+	sandbox::TrustScope trust;
+	ActiveChild(InterpHandle* h) : h(h), prev(g_activeChild), trust(h->trusted) {
 		g_activeChild = h;
 		if (h->running++ == 0) GCManager::AddRoot(h->handle);
 	}
@@ -243,6 +261,120 @@ static int SeedGlobals(InterpHandle* h, Value src) {
 }
 
 //--------------------------------------------------------------------------------
+// The trusted interpreter
+//--------------------------------------------------------------------------------
+//
+// At most one per process, created before the sandbox latch by
+// Interp.createTrusted.  It runs with the host's file system access while the
+// rest of the process is sandboxed, which is safe only because it shares no
+// mutable object with any other VM and nothing can give it code after the
+// latch.  Everything below exists to keep both of those true; see "A trusted
+// interpreter" in notes/SANDBOXING.md for the reasoning.
+//
+// - Its globals start empty and can never be seeded or read: setGlobal,
+//   getGlobal, globalMap, setGlobals and lastResult refuse a trusted handle
+//   outright, since each would move a reference across.
+// - load, loadKeepingGlobals, replLine, runUntilDone and stop refuse it after
+//   the latch.  After the latch it is stepped by the host alone, just before
+//   each frame is presented (StepTrustedInterpreter), never by script.
+// - It cannot be disposed: its handle is rooted for the life of the process,
+//   so g_trusted never dangles.
+// - It talks to everyone else by string messages only: post / takeMessages
+//   on its handle, env.post / env.takeMessages inside it.
+// - Its `env` is a map of its own (TrustedEnvFor), not the process-wide one.
+
+static InterpHandle* g_trusted = nullptr;
+
+// Messages queued and not yet taken.  A bound, so a program that posts in a
+// loop cannot grow the trusted interpreter's inbox without limit.
+static const size_t kMaxQueuedMessages = 1024;
+
+// How long the trusted interpreter may run per frame.  It ends its slice
+// sooner by calling `yield`, which a frame loop does every frame; this only
+// caps one that does not.
+static const double kTrustedSliceSeconds = 0.1;
+
+static bool IsTrustedHandle(InterpHandle* h) {
+	return h != nullptr && h->trusted;
+}
+
+// Refuse `what` on the trusted interpreter's handle: always, or (when
+// afterLatchOnly) once the sandbox has latched.  Returns true if refused, with
+// a runtime error raised.
+static bool RefuseForTrusted(Context& context, InterpHandle* h, const char* what, bool afterLatchOnly) {
+	if (!IsTrustedHandle(h)) return false;
+	if (afterLatchOnly && !sandbox::IsLatched()) return false;
+	context.vm.RaiseRuntimeError(String(what) + (afterLatchOnly
+		? String(" is not available on the trusted interpreter after the sandbox latch")
+		: String(" is not available on the trusted interpreter")));
+	return true;
+}
+
+static Value StringList(const std::vector<String>& strs) {
+	ValueList list;
+	for (size_t i = 0; i < strs.size(); i++) list.Add(Value(strs[i]));
+	return DynamicList(list);
+}
+
+// The trusted interpreter's `env`.  Fresh, private, and holding only what it
+// needs: its message functions and the `modal` flag.  These functions check
+// that the trusted interpreter is the one running, so handing one to an
+// untrusted child it created gains that child nothing.
+static Value BuildTrustedEnv() {
+	ValueDict env;
+	Intrinsic f;
+
+	f = Intrinsic::Create("");
+	f.AddParam("message", "");
+	f.set_Code(INTRINSIC_LAMBDA {
+		InterpHandle* h = g_trusted;
+		if (h == nullptr || !sandbox::IsTrustedRunning()) {
+			context.vm.RaiseRuntimeError("env.post: only the trusted interpreter can post this way");
+			return IntrinsicResult::Null;
+		}
+		Value msg = context.GetArg(0);
+		if (!msg.IsString()) {
+			context.vm.RaiseRuntimeError("env.post: message must be a string");
+			return IntrinsicResult::Null;
+		}
+		if (h->outbox.size() >= kMaxQueuedMessages) return IntrinsicResult(Value::zero);
+		h->outbox.push_back(msg.ToString());
+		return IntrinsicResult(Value::one);
+	});
+	env.SetValue("post", WithNote(f,
+		"send a string message to whoever holds this interpreter's handle, which "
+		"reads it with takeMessages; returns false if too many are waiting"));
+
+	f = Intrinsic::Create("");
+	f.set_Code(INTRINSIC_LAMBDA {
+		InterpHandle* h = g_trusted;
+		if (h == nullptr || !sandbox::IsTrustedRunning()) {
+			context.vm.RaiseRuntimeError("env.takeMessages: only the trusted interpreter can take messages this way");
+			return IntrinsicResult::Null;
+		}
+		Value result = StringList(h->inbox);
+		h->inbox.clear();
+		return IntrinsicResult(result);
+	});
+	env.SetValue("takeMessages", WithNote(f,
+		"return and clear the list of string messages posted to this interpreter"));
+
+	env.SetValue("modal", Value::zero);
+	return DynamicMap(env);
+}
+
+// After each slice: whether the trusted interpreter wants the input.  An
+// interpreter that has stopped, for whatever reason, does not.
+static void UpdateModal(InterpHandle* h) {
+	bool modal = false;
+	if (!h->disposed && !h->interp.Done() && h->envMap.IsMap()) {
+		Value m = h->envMap.MapGet(Value("modal"));
+		modal = m.IsNull() ? false : m.BoolValue();
+	}
+	sandbox::SetModal(modal);
+}
+
+//--------------------------------------------------------------------------------
 // The Interp class
 //--------------------------------------------------------------------------------
 
@@ -275,10 +407,92 @@ const Value& InterpClass() {
 
 	f = Intrinsic::Create("");
 	f.AddParam("self");
+	f.AddParam("source", "");
+	f.AddParam("sourceName", "");
+	f.set_Code(INTRINSIC_LAMBDA {
+		if (sandbox::IsLatched()) {
+			context.vm.RaiseRuntimeError("Interp.createTrusted: only before the sandbox latch");
+			return IntrinsicResult::Null;
+		}
+		if (g_trusted != nullptr) {
+			context.vm.RaiseRuntimeError("Interp.createTrusted: there is already a trusted interpreter");
+			return IntrinsicResult::Null;
+		}
+		InterpHandle* h = new InterpHandle();
+		h->interp = Interpreter::New();
+		Bootstrap(h);
+		h->trusted = true;
+		h->interp.set_hostData(h);   // how TrustedEnvFor knows it
+		h->envMap = BuildTrustedEnv();
+
+		// Rooted for good: the trusted interpreter lives as long as the process,
+		// whether or not anyone keeps its instance, and g_trusted must never
+		// dangle.  (It cannot be disposed, either.)
+		h->handle = Value::NewHandle(h, FinalizeInterp);
+		GCManager::AddRoot(h->handle);
+		g_trusted = h;
+		sandbox::SetHasTrusted();
+
+		h->interp.set_SourceFile(context.GetArg(2).ToString());
+		LoadSource(h, context.GetArg(1).ToString(), /*freshGlobals*/ true);
+
+		ValueDict inst;
+		inst.SetValue(Value::magicIsA, InterpClass());
+		inst.SetValue(kHandle(), h->handle);
+		return IntrinsicResult(DynamicMap(inst));
+	});
+	interpClass.SetValue("createTrusted", WithNote(f,
+		"create the trusted interpreter: at most one per process, before the sandbox latch "
+		"only.  It runs `source` with empty globals, unrestricted by the sandbox, and draws "
+		"each frame just before it is presented.  Talk to it with post and takeMessages"));
+
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.AddParam("message", "");
+	f.set_Code(INTRINSIC_LAMBDA {
+		InterpHandle* h = GetHandle(context);
+		if (h == nullptr) return IntrinsicResult::Null;
+		if (!IsTrustedHandle(h)) {
+			context.vm.RaiseRuntimeError("post: only the trusted interpreter takes messages");
+			return IntrinsicResult::Null;
+		}
+		Value msg = context.GetArg(1);
+		if (!msg.IsString()) {
+			context.vm.RaiseRuntimeError("post: message must be a string");
+			return IntrinsicResult::Null;
+		}
+		if (h->inbox.size() >= kMaxQueuedMessages) return IntrinsicResult(Value::zero);
+		h->inbox.push_back(msg.ToString());
+		return IntrinsicResult(Value::one);
+	});
+	interpClass.SetValue("post", WithNote(f,
+		"send a string message to the trusted interpreter, which reads it with "
+		"env.takeMessages; returns false if too many are waiting"));
+
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.set_Code(INTRINSIC_LAMBDA {
+		InterpHandle* h = GetHandle(context);
+		if (h == nullptr) return IntrinsicResult::Null;
+		if (!IsTrustedHandle(h)) {
+			context.vm.RaiseRuntimeError("takeMessages: only the trusted interpreter sends messages");
+			return IntrinsicResult::Null;
+		}
+		Value result = StringList(h->outbox);
+		h->outbox.clear();
+		return IntrinsicResult(result);
+	});
+	interpClass.SetValue("takeMessages", WithNote(f,
+		"return and clear the list of string messages the trusted interpreter has sent "
+		"with env.post"));
+
+	f = Intrinsic::Create("");
+	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
 		Value self = context.GetArg(0);
 		InterpHandle* h = HandleOf(self);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "dispose", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
 		// Any running child, not just the innermost: a grandchild's code can
 		// reach its grandparent's instance as easily as its own.
 		if (h->running > 0) {
@@ -300,6 +514,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "setGlobal", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
 		h->interp.SetGlobalValue(context.GetArg(1).ToString(), context.GetArg(2));
 		return IntrinsicResult::Null;
 	});
@@ -313,6 +528,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "getGlobal", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
 		return IntrinsicResult(h->interp.GetGlobalValue(context.GetArg(1).ToString()));
 	});
 	// read one global back out of the child
@@ -324,6 +540,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "globalMap", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
 		return IntrinsicResult(h->interp.GetGlobals().AsMap());
 	});
 	// the child's globals map itself (not a copy), e.g. for autocomplete
@@ -337,6 +554,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "setGlobals", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
 		// The values are heap objects shared with the caller, not copies: a map
 		// seeded this way is the *same* map, so library state is genuinely
 		// shared.  Rebinding a name in the child, though, is the child's alone.
@@ -355,6 +573,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "load", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		h->interp.set_SourceFile(context.GetArg(2).ToString());
 		LoadSource(h, context.GetArg(1).ToString(), /*freshGlobals*/ true);
 		return IntrinsicResult::Null;
@@ -371,6 +590,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "loadKeepingGlobals", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		LoadSource(h, context.GetArg(1).ToString(), /*freshGlobals*/ false);
 		return IntrinsicResult::Null;
 	});
@@ -385,6 +605,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "replLine", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		ActiveChild guard(h);
 		h->interp.REPL(context.GetArg(1).ToString(), context.GetArg(2).DoubleValue());
 		return IntrinsicResult::Null;
@@ -412,6 +633,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "runUntilDone", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		double seconds = context.GetArg(1).DoubleValue();
 		ActiveChild guard(h);
 		// RunUntilDone honors its time limit whatever the child is doing, so
@@ -453,6 +675,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "stop", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		h->interp.Stop();
 		return IntrinsicResult::Null;
 	});
@@ -508,7 +731,15 @@ const Value& InterpClass() {
 		if (err.IsNull()) return IntrinsicResult::Null;
 		// Runtime errors carry the trace they were raised with; compiler errors
 		// have none, and answer null.
-		return IntrinsicResult(err.Stack());
+		Value trace = err.Stack();
+		// The trusted interpreter's own list must not be handed out (nothing
+		// of its heap may be); a copy of its strings is just as good.
+		if (IsTrustedHandle(h) && trace.IsList()) {
+			ValueList copy;
+			for (int i = 0; i < trace.ListCount(); i++) copy.Add(Value(trace.ListGet(i).ToString()));
+			return IntrinsicResult(DynamicList(copy));
+		}
+		return IntrinsicResult(trace);
 	});
 	// list of strings, captured where the error was raised
 	interpClass.SetValue("stackTrace", WithNote(f,
@@ -520,6 +751,7 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		if (RefuseForTrusted(context, h, "lastResult", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
 		return IntrinsicResult(h->interp.lastImplicitResult());
 	});
 	// value of the last bare expression a replLine evaluated, for REPL echo
@@ -543,13 +775,62 @@ const Value& InterpClass() {
 
 	classValue = GCManager::NewMapFromDict(interpClass);   // shares interpClass's storage
 	GCManager::AddRoot(classValue);
-	FreezeAtLatch(classValue);
+	sandbox::FreezeAtLatch(classValue);
 	Intrinsic::AddShortName(classValue, String("Interp"));
 
 	return classValue;
 }
 
 } // namespace MiniScript
+
+//--------------------------------------------------------------------------------
+// The trusted interpreter, host side
+//--------------------------------------------------------------------------------
+
+bool HasTrustedInterpreter() {
+	return MiniScript::g_trusted != nullptr && !MiniScript::g_trusted->disposed;
+}
+
+bool TrustedWantsSlice() {
+	using namespace MiniScript;
+	InterpHandle* h = g_trusted;
+	return h != nullptr && !h->disposed && h->running == 0 && !h->interp.Done();
+}
+
+bool TrustedSliceInProgress() {
+	return HasTrustedInterpreter() && MiniScript::g_trusted->running > 0;
+}
+
+void StepTrustedInterpreter() {
+	using namespace MiniScript;
+	InterpHandle* h = g_trusted;
+	if (h == nullptr || h->disposed) return;
+	// Not re-entrantly: its own EndDrawing, or a child it drives, lands here.
+	if (h->running > 0) return;
+	if (h->interp.Done()) { sandbox::SetModal(false); return; }
+
+	bool hadError = !h->interp.Error().IsNull();
+	{
+		ActiveChild guard(h);   // carries the TrustScope(true)
+		h->interp.RunUntilDone(kTrustedSliceSeconds, /*returnEarly*/ true);
+	}
+	// Its errors go nowhere else (SwallowErr), and nobody may run it to look,
+	// so say so where the host developer will see it.
+	Value err = h->interp.Error();
+	if (!hadError && !err.IsNull()) {
+		fprintf(stderr, "[trusted] %s\n", ErrorTypes::DescribeError(err).c_str());
+	}
+	UpdateModal(h);
+}
+
+MiniScript::Value TrustedEnvFor(MiniScript::Context& context) {
+	using namespace MiniScript;
+	InterpHandle* h = g_trusted;
+	if (h == nullptr || h->disposed) return Value::Null;
+	Interpreter interp = context.GetInterpreter();
+	if (IsNull(interp) || interp.hostData() != (object)h) return Value::Null;
+	return h->envMap;
+}
 
 void AddInterpIntrinsics() {
 	MiniScript::Intrinsic f = MiniScript::Intrinsic::Create("Interp");
@@ -575,6 +856,6 @@ void AddInterpIntrinsics() {
 // - It does not address the raylib callback bridge
 //   (ResetRaylibCallbackBridge, RCore.cpp:537), which is per-host rather than
 //   per-interpreter, so a child and a parent that both install a raylib
-//   callback share one slot.  Mini Micro 2's shell doesn't, but it is the open
+//   callback share one slot.  A shell need not, but it is the open
 //   question the note flags under "Intrinsic-side state".
 //--------------------------------------------------------------------------------
