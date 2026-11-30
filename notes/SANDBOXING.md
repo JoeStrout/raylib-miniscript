@@ -201,7 +201,8 @@ works from its own copy of the archive, so the mount would otherwise go on
 showing (and saving) the old contents.  And `env.diskActivity(mountName)`:
 "write" or "read" if the disk has done that since last asked (asking clears
 it), for disk activity lights.  Every backend notes each operation as it is
-attempted, whoever attempts it.
+attempted, whoever attempts it.  And `env.droppedPath(index)`: the host path
+of a dropped file, so a file dialog that is open can go to a drop.
 
 ## A trusted interpreter
 

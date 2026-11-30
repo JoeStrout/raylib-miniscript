@@ -650,6 +650,18 @@ static IntrinsicResult intrinsic_trustedMountDropped(Context context, IntrinsicR
 	return intrinsic_mountDropped(context, partialResult);
 }
 
+// The host path of queued drop `index`, or "" if there is none.  So a file
+// dialog that is open when something is dropped can go to it.  Trusted only,
+// like every host path.
+static IntrinsicResult intrinsic_trustedDroppedPath(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "env.droppedPath")) return IntrinsicResult::Null;
+	userdisks::PollDroppedFiles();
+	const std::vector<userdisks::DroppedFile>& files = userdisks::DroppedFiles();
+	long index = context.GetVar("index").IntValue();
+	if (index < 0 || index >= (long)files.size()) return IntrinsicResult(String());
+	return IntrinsicResult(files[index].hostPath);
+}
+
 static IntrinsicResult intrinsic_trustedClearDroppedFiles(Context context, IntrinsicResult partialResult) {
 	if (!RequireTrusted(context, "env.clearDroppedFiles")) return IntrinsicResult::Null;
 	return intrinsic_clearDroppedFiles(context, partialResult);
@@ -673,6 +685,13 @@ void AddTrustedFileFunctions(ValueDict& env) {
 	env.SetValue(Value("mountDropped"), WithNote(i,
 		"Mount one of file.droppedFiles (by index) as /usr or /usr2; returns true "
 		"on success.  Only the trusted interpreter has this"));
+
+	i = Intrinsic::Create("");
+	i.AddParam("index", Value::zero);
+	i.set_Code(&intrinsic_trustedDroppedPath);
+	env.SetValue(Value("droppedPath"), WithNote(i,
+		"The host path of one of file.droppedFiles (by index), or \"\".  Only the "
+		"trusted interpreter has this"));
 
 	i = Intrinsic::Create("");
 	i.AddParam("mountName", "usr");

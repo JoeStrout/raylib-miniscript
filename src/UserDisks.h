@@ -142,7 +142,7 @@ bool UnmountUserDisk(const String& mountName);
 struct DroppedFile {
 	String name;            // base name only; the host path stays in here
 	bool isDirectory = false;
-	String hostPath;        // never leaves this module
+	String hostPath;        // reaches no script but the trusted interpreter
 };
 
 // Move any newly dropped files into the queue, replacing whatever was there.
