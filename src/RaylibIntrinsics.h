@@ -23,6 +23,16 @@ void EndFrame();
 // Clear native callback hooks and callback bridge state.
 void ResetRaylibCallbackBridge();
 
+// For tearing down a run (notes/RESTART.md).  CloseOpenFrame ends whatever
+// drawing mode the script left open; ResetRCoreState drops the script's
+// callbacks, automation event list and pending config flags; ResetRLglState
+// drops its render batch; ResetRaylibSettings puts back what raylib (and the
+// host) gives a fresh script, leaving the window's size and position alone.
+void CloseOpenFrame();
+void ResetRCoreState();
+void ResetRLglState();
+void ResetRaylibSettings();
+
 // Set once the script has called WindowShouldClose: it watches for a close
 // request itself, so the host lets it finish rather than cutting it off.
 extern bool scriptPollsWindowClose;

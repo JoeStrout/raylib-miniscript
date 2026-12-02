@@ -21,23 +21,23 @@ using namespace MiniScript;
 // print `{"__isa": Image, ...}` for both a raylib image and a script's own
 // class of the same name (soda's Image, asteroids' Sound), which is exactly the
 // confusion that moving them into the module was meant to end.
-const Value& ImageClass();
-const Value& TextureClass();
-const Value& FontClass();
-const Value& WaveClass();
-const Value& MusicClass();
-const Value& SoundClass();
-const Value& AudioStreamClass();
-const Value& RenderTextureClass();
-const Value& ShaderClass();
-const Value& MeshClass();
-const Value& MaterialClass();
-const Value& ModelClass();
-const Value& ModelAnimationClass();
-const Value& Camera3DClass();
+Value ImageClass();
+Value TextureClass();
+Value FontClass();
+Value WaveClass();
+Value MusicClass();
+Value SoundClass();
+Value AudioStreamClass();
+Value RenderTextureClass();
+Value ShaderClass();
+Value MeshClass();
+Value MaterialClass();
+Value ModelClass();
+Value ModelAnimationClass();
+Value Camera3DClass();
 
 // Install the above classes into the given (raylib) module map
-void AddTypeClasses(ValueDict& raylibModule);
+void AddTypeClasses(Value raylibModule);
 
 // Convert a Raylib Texture to a MiniScript map
 // Keeps the Texture in a resource handle in _handle
@@ -296,6 +296,9 @@ struct ResourceHeader {
 	int generation;		// graphics or audio generation it was loaded under
 	OwnerLife* life;		// this resource's own, once it has a view; else null
 	OwnerLife* ownerLife;	// for a view: its owner's; else null
+	bool orphaned;		// collected while loaded, kept for UnloadAllResources
+	ResourceHeader* prev;	// every box that exists, for UnloadAllResources
+	ResourceHeader* next;
 };
 
 // Mark an owner's life as over (it has been unloaded), so its views lapse.
@@ -344,6 +347,13 @@ void TransferOwnership(Value map);
 // is between BeginDrawing and EndDrawing.  Resources from a graphics context or
 // audio device that has since been closed are dropped without unloading.
 void ProcessPendingUnloads();
+
+// Unload every resource still loaded that nothing else owns, whatever its
+// autoUnload flag, as if the script had called each Unload function; its maps
+// then read as unloaded.  For tearing down a run (notes/RESTART.md), when no
+// VM is left to use them.  Call ResetRLglState and ResetRCoreState first, so
+// no render batch or automation event list is still in raylib's hands.
+void UnloadAllResources();
 void SetDrawingActive(bool active);
 void BumpGraphicsGeneration();		// at InitWindow
 void BumpAudioGeneration();			// at InitAudioDevice

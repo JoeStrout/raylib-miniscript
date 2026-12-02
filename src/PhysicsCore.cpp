@@ -28,6 +28,7 @@
 //    around the polygon; normal k belongs to the edge from vertex k to k+1.
 //
 
+#include "HostMap.h"
 #include "PhysicsCore.h"
 #include "MoreIntrinsics.h"
 #include "Matrix.h"
@@ -1109,19 +1110,17 @@ static void AddPhysicsCoreMethods(ValueDict& physicsModule) {
 
 using namespace MiniScript;
 
+static Value BuildPhysicsCoreModule() {
+	ValueDict physicsModule;
+	AddPhysicsCoreMethods(physicsModule);
+	return GCManager::NewMapFromDict(physicsModule);
+}
+
 void AddPhysicsCoreIntrinsics() {
-	// Built on first use, then wrapped and GC-rooted in the same breath (see
-	// the raylib module in RaylibIntrinsics.cpp for why).
+	// Each program's own copy of a template built on first use (HostMap.h).
 	Intrinsic f = Intrinsic::Create("physicsCore");
 	f.set_Code(INTRINSIC_LAMBDA {
-		static ValueDict physicsModule;
-		static Value physicsModuleValue;
-		if (physicsModuleValue.IsNull()) {
-			AddPhysicsCoreMethods(physicsModule);
-			physicsModuleValue = GCManager::NewMapFromDict(physicsModule);
-			GCManager::AddRoot(physicsModuleValue);
-			FreezeAtLatch(physicsModuleValue);
-		}
-		return IntrinsicResult(physicsModuleValue);
+		static HostMap hostMap("physicsCore", BuildPhysicsCoreModule);
+		return IntrinsicResult(hostMap.Get());
 	});
 }

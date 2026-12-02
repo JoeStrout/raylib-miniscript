@@ -38,19 +38,50 @@ bool IsModal() { return modal; }
 
 bool InputBlocked() { return modal && !trustedRunning; }
 
-// Every registered map is a GC root already, so this list need not be.
-static std::vector<Value>& mapsToFreeze() {
-	static std::vector<Value> maps;
+struct PendingFreeze {
+	Value map;
+	void (*beforeFreeze)(Value map);
+};
+
+// Per-program maps are not GC roots, so this list marks its own: a map made
+// for a VM disposed before the latch stays alive until then, rather than
+// leaving a dead Value here.
+static std::vector<PendingFreeze>& mapsToFreeze() {
+	static std::vector<PendingFreeze> maps;
 	return maps;
 }
 
-void FreezeAtLatch(const Value& map) {
-	if (latched) map.Freeze();
-	else mapsToFreeze().push_back(map);
+static void MarkMapsToFreeze(void*) {
+	for (const PendingFreeze& p : mapsToFreeze()) MiniScript::GCManager::Mark(p.map);
+}
+
+static void FreezeNow(const PendingFreeze& p) {
+	if (p.beforeFreeze != nullptr) p.beforeFreeze(p.map);
+	p.map.Freeze();
+}
+
+void FreezeAtLatch(const Value& map, void (*beforeFreeze)(Value map)) {
+	static bool marking = false;
+	if (!marking) {
+		marking = true;
+		MiniScript::GCManager::RegisterMarkCallback(MarkMapsToFreeze, nullptr);
+	}
+	PendingFreeze p = { map, beforeFreeze };
+	if (latched) FreezeNow(p);
+	else mapsToFreeze().push_back(p);
 }
 
 void FreezeHostMaps() {
-	for (const Value& map : mapsToFreeze()) map.Freeze();
+	std::vector<PendingFreeze> maps;
+	maps.swap(mapsToFreeze());
+	for (const PendingFreeze& p : maps) FreezeNow(p);
+}
+
+void ResetForRestart() {
+	latched = false;
+	trustedRunning = false;
+	hasTrusted = false;
+	modal = false;
 	mapsToFreeze().clear();
 }
 

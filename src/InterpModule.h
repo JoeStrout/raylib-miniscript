@@ -57,4 +57,17 @@ MiniScript::Value TrustedEnvFor(MiniScript::Context& context);
 /// links it without one).  Values must be data: nothing another VM can reach.
 void SetTrustedEnvProvider(void (*provider)(MiniScript::ValueDict& env));
 
+namespace MiniScript {
+// `restart` records its request here, keyed by the calling VM (its storage
+// pointer, as `(void*)&context.vm` or `(void*)interp.vm()` gives it); `exit`
+// clears it.  RestartRequested: whether interp has stopped because of one.
+void NoteRestartRequest(void* vm);
+void ForgetRestartRequest(void* vm);
+bool RestartRequested(Interpreter& interp);
+}
+
+// Drop the trusted interpreter, and forget every restart request.  For tearing
+// down a run (notes/RESTART.md), once nothing is running.
+void TeardownInterpreters();
+
 #endif // INTERPMODULE_H

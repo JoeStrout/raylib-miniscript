@@ -37,6 +37,12 @@ void UpdateScriptDir(const char* path);
 // Called when the sandbox latches; harmless and idempotent otherwise.
 void FreezeImportPath();
 
+// For restart (notes/RESTART.md).  SnapshotLaunchEnvironment, once, before any
+// script runs; ResetMoreIntrinsicsState puts the environment back to that and
+// unfreezes the import path, between runs.
+void SnapshotLaunchEnvironment();
+void ResetMoreIntrinsicsState();
+
 // FreezeAtLatch and FreezeHostMaps live in Sandbox.h, which (unlike this
 // file) depends on nothing but MiniScript.  Re-exported here for the many
 // modules that register a host map.

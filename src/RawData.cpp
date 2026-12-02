@@ -5,6 +5,7 @@
 //  RawData class implementation
 //
 
+#include "HostMap.h"
 #include "RaylibTypes.h"
 #include "RawData.h"
 #include "miniscript.h"
@@ -351,11 +352,8 @@ static IntrinsicResult ResizeRawData(Context context, int newSize) {
     return IntrinsicResult::Null;
 }
 
-const Value& RawDataClass() {
-    static ValueDict rawDataClass;
-    static Value classValue;   // wrapped and GC-rooted at the end of the build
-
-    if (!classValue.IsNull()) return classValue;
+static Value BuildRawDataClass() {
+    ValueDict rawDataClass;
 
     rawDataClass.SetValue(kHandle(), Value::Null);
     rawDataClass.SetValue(kLittleEndian(), Value::one);
@@ -740,13 +738,16 @@ const Value& RawDataClass() {
     	"write a UTF-8 string at the given byte offset, truncated to fit; "
     	"returns bytes written"));
 
-    // Register the class under a short name, so str(rd) reports
-    // {"__isa": RawData, ...} rather than dumping every method.
-    classValue = GCManager::NewMapFromDict(rawDataClass);   // shares rawDataClass's storage
-    GCManager::AddRoot(classValue);
-    Intrinsic::AddShortName(classValue, String("RawData"));
+    return GCManager::NewMapFromDict(rawDataClass);
+}
 
-    return classValue;
+// Each program's own copy (see HostMap.h).  Not frozen at the latch: scripts
+// extend it (matrixUtil adds methods to Matrix), and a program's copy is its
+// own business.  The display name is what makes str(x) report
+// {"__isa": RawData, ...} rather than dumping every method in the class.
+Value RawDataClass() {
+    static HostMap hostMap("RawData", BuildRawDataClass, nullptr, /*freezeAtLatch*/ false);
+    return hostMap.Get();
 }
 
 Value RawDataToValue(BinaryData* data) {

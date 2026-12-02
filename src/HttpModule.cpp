@@ -16,6 +16,7 @@
 //  Web:         emscripten_fetch (already enabled with -sFETCH=1).
 //
 
+#include "HostMap.h"
 #include "HttpModule.h"
 #include "MoreIntrinsics.h"
 #include "miniscript.h"
@@ -415,16 +416,29 @@ static IntrinsicResult intrinsic_http_post(Context context, IntrinsicResult part
 // Module registration
 //----------------------------------------------------------------------
 
+// The template of each program's own `http` (see HostMap.h), filled once by
+// AddHttpIntrinsics.
 static ValueDict httpMap;
 
-// The module as a Value: wrapped and GC-rooted once, where httpMap is filled
-// (see AddHttpIntrinsics).  A host ValueDict is not reachable by the GC on its
-// own, so wrapping it only on the first script access would leave its contents
-// collectable in between.
-static Value httpMapValue;
+static Value BuildHttpModule() { return GCManager::NewMapFromDict(httpMap); }
+
+static HostMap& HttpHostMap() {
+	static HostMap hostMap("http", BuildHttpModule);
+	return hostMap;
+}
 
 static IntrinsicResult intrinsic_http(Context context, IntrinsicResult partialResult) {
-	return IntrinsicResult(httpMapValue);
+	return IntrinsicResult(HttpHostMap().Get());
+}
+
+void ResetHttpState() {
+#ifdef PLATFORM_WEB
+	// Nobody is left to collect these.
+	for (auto& pair : activeHttpFetches) {
+		if (pair.second.fetch != nullptr) emscripten_fetch_close(pair.second.fetch);
+	}
+	activeHttpFetches.clear();
+#endif
 }
 
 void AddHttpIntrinsics() {
@@ -441,10 +455,7 @@ void AddHttpIntrinsics() {
 		"message string on failure).  data may be a string, or a map to send as form "
 		"data; headers is an optional map of header names to values."));
 
-	// Wrap and root the module now that it is built (see httpMapValue above).
-	httpMapValue = GCManager::NewMapFromDict(httpMap);
-	GCManager::AddRoot(httpMapValue);
-	FreezeAtLatch(httpMapValue);
+	HttpHostMap().Prepare();
 
 	Intrinsic httpFunc = Intrinsic::Create("http");
 	httpFunc.set_Code(intrinsic_http);

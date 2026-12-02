@@ -973,6 +973,7 @@
 |-----|------------|---------|
 |import |**libname**="" |Import a MiniScript library by name, searching MS_IMPORT_PATH; stores the module under that name and returns it |
 |exit |**resultCode** |Exit the program with the given result code (default 0) |
+|restart | |Tear down everything the program built (VMs, resources, host maps, settings, mounts) and run the boot script again in the same window, which keeps its size and position; see notes/RESTART.md.  Ignored in trusted code |
 |env | |Get a map of all environment variables |
 |shellArgs | |Get a list of the script path and the command-line arguments following it |
 |run |**path**="" |Load and run a MiniScript file, replacing the current program but keeping its globals |
@@ -1156,6 +1157,7 @@
 |stop | |interrupt the child (like pressing ctrl-C) |
 |exitRequested | |true if the child called `exit` |
 |exitCode | |the result code the child passed to `exit`, or 0 |
+|restartRequested | |true if the child called `restart` (the host decides what to do about it) |
 |error | |the child's last error as a string, or null |
 |stackTrace | |stack trace of the child's last error, as a list of strings captured where the error was raised (null for a compile error, or if there is no error) |
 |lastResult | |value of the last bare expression a replLine evaluated, for REPL echo |

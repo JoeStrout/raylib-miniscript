@@ -1,4 +1,5 @@
 #include "RaylibTypes.h"
+#include "HostMap.h"
 #include "rlgl.h"
 #include <unordered_map>
 #include <vector>
@@ -28,7 +29,26 @@ static void ReleaseOwnerLife(OwnerLife* life) {
 	if (life != nullptr && --life->refs == 0) delete life;
 }
 
+// Every box from WrapResourceBox until it is deleted, so that teardown can
+// find the resources nobody unloaded.
+static ResourceHeader* allBoxes = nullptr;
+
+static void LinkBox(ResourceHeader* box) {
+	box->prev = nullptr;
+	box->next = allBoxes;
+	if (allBoxes != nullptr) allBoxes->prev = box;
+	allBoxes = box;
+}
+
+static void UnlinkBox(ResourceHeader* box) {
+	if (box->prev != nullptr) box->prev->next = box->next;
+	else if (allBoxes == box) allBoxes = box->next;
+	if (box->next != nullptr) box->next->prev = box->prev;
+	box->prev = box->next = nullptr;
+}
+
 static void DeleteResourceBox(ResourceHeader* box) {
+	UnlinkBox(box);
 	ReleaseOwnerLife(box->life);
 	ReleaseOwnerLife(box->ownerLife);
 	switch (box->kind) {
@@ -63,9 +83,15 @@ static std::vector<ResourceHeader*> pendingUnloads;
 // matrices) have other finalizers, and their pointers must never be read as a
 // ResourceHeader.  (The deferral also keeps this code distinct from any other
 // finalizer, so a linker's identical-code folding cannot merge it with one.)
+//
+// A box collected while still loaded, and not flagged, cannot be unloaded now:
+// raylib may still be using what it holds (a texture given to SetShapesTexture,
+// with the script's map then dropped).  But nothing else will ever unload it
+// either, so it is kept, orphaned, for UnloadAllResources at the end of the run.
 static void FinalizeResource(void* p) {
 	ResourceHeader* box = (ResourceHeader*)p;
 	if (box->live && box->autoUnload) pendingUnloads.push_back(box);
+	else if (box->live && !box->borrowed) box->orphaned = true;
 	else DeleteResourceBox(box);
 }
 
@@ -91,6 +117,7 @@ static bool IsCpuOnlyKind(ResourceKind kind) {
 
 Value WrapResourceBox(ResourceHeader* box) {
 	box->generation = IsAudioKind(box->kind) ? audioGeneration : graphicsGeneration;
+	LinkBox(box);
 	return Value::NewHandle(box, FinalizeResource);
 }
 
@@ -156,34 +183,55 @@ void ReleaseMusicMemory(const Music& music) {
 	musicMemory().erase(it);
 }
 
+// Whether a box's resource belongs to the graphics context or audio device that
+// is open now.  One from a context since closed is gone already; unloading it
+// into a newer one could free something else that reuses its id.
+static bool ContextCurrent(ResourceHeader* box) {
+	if (IsCpuOnlyKind(box->kind)) return true;
+	if (IsAudioKind(box->kind)) return IsAudioDeviceReady() && box->generation == audioGeneration;
+	return IsWindowReady() && box->generation == graphicsGeneration;
+}
+
+// Unload a box's resource, as the matching Unload binding does, and count it
+// gone.  The caller has checked it is live, owned, and from the current context.
+static void UnloadBoxResource(ResourceHeader* box) {
+	#define RES(T) (static_cast<ResourceBox<T>*>(box)->res)
+	switch (box->kind) {
+		case ResourceKind::Image: UnloadImage(RES(Image)); rcImage--; break;
+		case ResourceKind::Texture: UnloadTexture(RES(Texture)); rcTexture--; break;
+		case ResourceKind::Font: UnloadFont(RES(Font)); rcFont--; break;
+		case ResourceKind::Wave: UnloadWave(RES(Wave)); rcWave--; break;
+		case ResourceKind::Music: UnloadMusicStream(RES(Music)); ReleaseMusicMemory(RES(Music)); rcMusic--; break;
+		case ResourceKind::Sound:
+			if (box->soundAlias) UnloadSoundAlias(RES(Sound));
+			else UnloadSound(RES(Sound));
+			rcSound--;
+			break;
+		case ResourceKind::AudioStream: UnloadAudioStream(RES(AudioStream)); rcAudioStream--; break;
+		case ResourceKind::RenderTexture: UnloadRenderTexture(RES(RenderTexture)); rcRenderTexture--; break;
+		case ResourceKind::Shader: UnloadShader(RES(Shader)); rcShader--; break;
+		case ResourceKind::Mesh: UnloadMesh(RES(Mesh)); rcMesh--; break;
+		case ResourceKind::Material: UnloadMaterial(RES(Material)); rcMaterial--; break;
+		case ResourceKind::Model: UnloadModel(RES(Model)); rcModel--; break;
+		case ResourceKind::ModelAnimationArray: {
+			ModelAnimationArray& array = RES(ModelAnimationArray);
+			UnloadModelAnimations(array.animations, array.count);
+			rcModelAnimation -= array.count;
+			break;
+		}
+#ifndef PLATFORM_WEB
+		case ResourceKind::AutomationEventList: UnloadAutomationEventList(RES(AutomationEventList)); break;
+#endif
+		case ResourceKind::RenderBatch: rlUnloadRenderBatch(RES(rlRenderBatch)); break;
+		default: break;		// ModelAnimation: a view into its array, never made on its own
+	}
+	#undef RES
+}
+
 // Unload one queued resource, if the context it came from is still the current
 // one, and free its box.
 static void UnloadPending(ResourceHeader* box) {
-	bool contextOk;
-	if (IsCpuOnlyKind(box->kind)) contextOk = true;
-	else if (IsAudioKind(box->kind)) contextOk = IsAudioDeviceReady() && box->generation == audioGeneration;
-	else contextOk = IsWindowReady() && box->generation == graphicsGeneration;
-
-	if (contextOk) {
-		#define RES(T) (static_cast<ResourceBox<T>*>(box)->res)
-		switch (box->kind) {
-			case ResourceKind::Image: UnloadImage(RES(Image)); rcImage--; break;
-			case ResourceKind::Texture: UnloadTexture(RES(Texture)); rcTexture--; break;
-			case ResourceKind::Font: UnloadFont(RES(Font)); rcFont--; break;
-			case ResourceKind::Wave: UnloadWave(RES(Wave)); rcWave--; break;
-			case ResourceKind::Music: UnloadMusicStream(RES(Music)); ReleaseMusicMemory(RES(Music)); rcMusic--; break;
-			case ResourceKind::Sound:
-				if (box->soundAlias) UnloadSoundAlias(RES(Sound));
-				else UnloadSound(RES(Sound));
-				rcSound--;
-				break;
-			case ResourceKind::AudioStream: UnloadAudioStream(RES(AudioStream)); rcAudioStream--; break;
-			case ResourceKind::RenderTexture: UnloadRenderTexture(RES(RenderTexture)); rcRenderTexture--; break;
-			case ResourceKind::Shader: UnloadShader(RES(Shader)); rcShader--; break;
-			default: break;		// never flagged (ResourceKindSupportsAutoUnload)
-		}
-		#undef RES
-	}
+	if (ContextCurrent(box)) UnloadBoxResource(box);
 	EndOwnerLife(box);
 	DeleteResourceBox(box);
 }
@@ -210,6 +258,28 @@ void ProcessPendingUnloads() {
 	}
 	for (ResourceHeader* box : batch) UnloadPending(box);
 	if (haveGL && fbo != 0) rlEnableFramebuffer(fbo);
+}
+
+void UnloadAllResources() {
+	// The queued ones first: they are already ours to unload.
+	std::vector<ResourceHeader*> queued;
+	queued.swap(pendingUnloads);
+	for (ResourceHeader* box : queued) UnloadPending(box);
+
+	if (IsWindowReady()) rlDrawRenderBatchActive();
+	ResourceHeader* next;
+	for (ResourceHeader* box = allBoxes; box != nullptr; box = next) {
+		next = box->next;
+		bool owned = box->live && !box->borrowed
+			&& (box->ownerLife == nullptr || box->ownerLife->live);
+		if (owned) {
+			if (ContextCurrent(box)) UnloadBoxResource(box);
+			box->live = false;
+			EndOwnerLife(box);
+		}
+		// An orphan's handle is gone already, so nothing else will free it.
+		if (box->orphaned) DeleteResourceBox(box);
+	}
 }
 
 Value ResourceHandleOf(Value map) {
@@ -275,203 +345,190 @@ void PinnedResource::Clear() {
 	handle = Value::Null;
 }
 
-const Value& ImageClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("width"), Value::zero);
-		map.SetValue(String("height"), Value::zero);
-		map.SetValue(String("mipmaps"), Value::zero);
-		map.SetValue(String("format"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Image"));
-	}
-	return classValue;
+static Value BuildImageClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("width"), Value::zero);
+	map.SetValue(String("height"), Value::zero);
+	map.SetValue(String("mipmaps"), Value::zero);
+	map.SetValue(String("format"), Value::zero);
+	return GCManager::NewMapFromDict(map);
 }
 
-const Value& TextureClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("id"), Value::zero);
-		map.SetValue(String("width"), Value::zero);
-		map.SetValue(String("height"), Value::zero);
-		map.SetValue(String("mipmaps"), Value::zero);
-		map.SetValue(String("format"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Texture"));
-	}
-	return classValue;
+Value ImageClass() {
+	static HostMap hostMap("raylib.Image", BuildImageClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
 }
 
-const Value& FontClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("texture"), Value::Null);
-		map.SetValue(String("baseSize"), Value::zero);
-		map.SetValue(String("glyphCount"), Value::zero);
-		map.SetValue(String("glyphPadding"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Font"));
-	}
-	return classValue;
+static Value BuildTextureClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("id"), Value::zero);
+	map.SetValue(String("width"), Value::zero);
+	map.SetValue(String("height"), Value::zero);
+	map.SetValue(String("mipmaps"), Value::zero);
+	map.SetValue(String("format"), Value::zero);
+	return GCManager::NewMapFromDict(map);
 }
 
-const Value& WaveClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("frameCount"), Value::zero);
-		map.SetValue(String("sampleRate"), Value::zero);
-		map.SetValue(String("sampleSize"), Value::zero);
-		map.SetValue(String("channels"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Wave"));
-	}
-	return classValue;
+Value TextureClass() {
+	static HostMap hostMap("raylib.Texture", BuildTextureClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
 }
 
-const Value& MusicClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("frameCount"), Value::zero);
-		map.SetValue(String("looping"), Value::zero);
-		map.SetValue(String("sampleRate"), Value::zero);
-		map.SetValue(String("sampleSize"), Value::zero);
-		map.SetValue(String("channels"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Music"));
-	}
-	return classValue;
+static Value BuildFontClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("texture"), Value::Null);
+	map.SetValue(String("baseSize"), Value::zero);
+	map.SetValue(String("glyphCount"), Value::zero);
+	map.SetValue(String("glyphPadding"), Value::zero);
+	return GCManager::NewMapFromDict(map);
 }
 
-const Value& SoundClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("frameCount"), Value::zero);
-		map.SetValue(String("sampleRate"), Value::zero);
-		map.SetValue(String("sampleSize"), Value::zero);
-		map.SetValue(String("channels"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Sound"));
-	}
-	return classValue;
+Value FontClass() {
+	static HostMap hostMap("raylib.Font", BuildFontClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
 }
 
-const Value& AudioStreamClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("sampleRate"), Value::zero);
-		map.SetValue(String("sampleSize"), Value::zero);
-		map.SetValue(String("channels"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.AudioStream"));
-	}
-	return classValue;
+static Value BuildWaveClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("frameCount"), Value::zero);
+	map.SetValue(String("sampleRate"), Value::zero);
+	map.SetValue(String("sampleSize"), Value::zero);
+	map.SetValue(String("channels"), Value::zero);
+	return GCManager::NewMapFromDict(map);
 }
 
-const Value& RenderTextureClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("id"), Value::zero);
-		map.SetValue(String("texture"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.RenderTexture"));
-	}
-	return classValue;
+Value WaveClass() {
+	static HostMap hostMap("raylib.Wave", BuildWaveClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
 }
 
-const Value& ShaderClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("id"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Shader"));
-	}
-	return classValue;
+static Value BuildMusicClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("frameCount"), Value::zero);
+	map.SetValue(String("looping"), Value::zero);
+	map.SetValue(String("sampleRate"), Value::zero);
+	map.SetValue(String("sampleSize"), Value::zero);
+	map.SetValue(String("channels"), Value::zero);
+	return GCManager::NewMapFromDict(map);
 }
 
-const Value& MeshClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("vertexCount"), Value::zero);
-		map.SetValue(String("triangleCount"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Mesh"));
-	}
-	return classValue;
+Value MusicClass() {
+	static HostMap hostMap("raylib.Music", BuildMusicClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
 }
 
-const Value& MaterialClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("shaderId"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Material"));
-	}
-	return classValue;
+static Value BuildSoundClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("frameCount"), Value::zero);
+	map.SetValue(String("sampleRate"), Value::zero);
+	map.SetValue(String("sampleSize"), Value::zero);
+	map.SetValue(String("channels"), Value::zero);
+	return GCManager::NewMapFromDict(map);
 }
 
-const Value& ModelClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("meshCount"), Value::zero);
-		map.SetValue(String("materialCount"), Value::zero);
-		map.SetValue(String("bones"), Value::Null);		// set on models with a skeleton
-		map.SetValue(String("bindPose"), Value::Null);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Model"));
-	}
-	return classValue;
+Value SoundClass() {
+	static HostMap hostMap("raylib.Sound", BuildSoundClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
 }
 
-const Value& ModelAnimationClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("_handle"), Value::Null);
-		map.SetValue(String("name"), Value::Null);
-		map.SetValue(String("boneCount"), Value::zero);
-		map.SetValue(String("keyframeCount"), Value::zero);
-		map.SetValue(String("_arrayIndex"), Value::zero);
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.ModelAnimation"));
-	}
-	return classValue;
+static Value BuildAudioStreamClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("sampleRate"), Value::zero);
+	map.SetValue(String("sampleSize"), Value::zero);
+	map.SetValue(String("channels"), Value::zero);
+	return GCManager::NewMapFromDict(map);
+}
+
+Value AudioStreamClass() {
+	static HostMap hostMap("raylib.AudioStream", BuildAudioStreamClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
+}
+
+static Value BuildRenderTextureClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("id"), Value::zero);
+	map.SetValue(String("texture"), Value::zero);
+	return GCManager::NewMapFromDict(map);
+}
+
+Value RenderTextureClass() {
+	static HostMap hostMap("raylib.RenderTexture", BuildRenderTextureClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
+}
+
+static Value BuildShaderClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("id"), Value::zero);
+	return GCManager::NewMapFromDict(map);
+}
+
+Value ShaderClass() {
+	static HostMap hostMap("raylib.Shader", BuildShaderClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
+}
+
+static Value BuildMeshClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("vertexCount"), Value::zero);
+	map.SetValue(String("triangleCount"), Value::zero);
+	return GCManager::NewMapFromDict(map);
+}
+
+Value MeshClass() {
+	static HostMap hostMap("raylib.Mesh", BuildMeshClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
+}
+
+static Value BuildMaterialClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("shaderId"), Value::zero);
+	return GCManager::NewMapFromDict(map);
+}
+
+Value MaterialClass() {
+	static HostMap hostMap("raylib.Material", BuildMaterialClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
+}
+
+static Value BuildModelClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("meshCount"), Value::zero);
+	map.SetValue(String("materialCount"), Value::zero);
+	map.SetValue(String("bones"), Value::Null);		// set on models with a skeleton
+	map.SetValue(String("bindPose"), Value::Null);
+	return GCManager::NewMapFromDict(map);
+}
+
+Value ModelClass() {
+	static HostMap hostMap("raylib.Model", BuildModelClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
+}
+
+static Value BuildModelAnimationClass() {
+	ValueDict map;
+	map.SetValue(String("_handle"), Value::Null);
+	map.SetValue(String("name"), Value::Null);
+	map.SetValue(String("boneCount"), Value::zero);
+	map.SetValue(String("keyframeCount"), Value::zero);
+	map.SetValue(String("_arrayIndex"), Value::zero);
+	return GCManager::NewMapFromDict(map);
+}
+
+Value ModelAnimationClass() {
+	static HostMap hostMap("raylib.ModelAnimation", BuildModelAnimationClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
 }
 
 // A frozen Vector3 map, for a class default.  Instances inherit these maps
@@ -483,37 +540,39 @@ static Value FrozenVector3(Vector3 v) {
 	return result;
 }
 
-const Value& Camera3DClass() {
-	static Value classValue;
-	if (classValue.IsNull()) {
-		ValueDict map;
-		map.SetValue(String("position"), FrozenVector3(Vector3{0, 10, 10}));
-		map.SetValue(String("target"), FrozenVector3(Vector3{0, 0, 0}));
-		map.SetValue(String("up"), FrozenVector3(Vector3{0, 1, 0}));
-		map.SetValue(String("fovy"), Value(45.0));
-		map.SetValue(String("projection"), Value(CAMERA_PERSPECTIVE));
-		classValue = GCManager::NewMapFromDict(map);   // shares map's storage
-		GCManager::AddRoot(classValue);
-		Intrinsic::AddShortName(classValue, String("raylib.Camera3D"));
-	}
-	return classValue;
+static Value BuildCamera3DClass() {
+	ValueDict map;
+	map.SetValue(String("position"), FrozenVector3(Vector3{0, 10, 10}));
+	map.SetValue(String("target"), FrozenVector3(Vector3{0, 0, 0}));
+	map.SetValue(String("up"), FrozenVector3(Vector3{0, 1, 0}));
+	map.SetValue(String("fovy"), Value(45.0));
+	map.SetValue(String("projection"), Value(CAMERA_PERSPECTIVE));
+	return GCManager::NewMapFromDict(map);
 }
 
-void AddTypeClasses(ValueDict& raylibModule) {
-	raylibModule.SetValue("Image", ImageClass());
-	raylibModule.SetValue("Texture", TextureClass());
-	raylibModule.SetValue("Font", FontClass());
-	raylibModule.SetValue("Wave", WaveClass());
-	raylibModule.SetValue("Music", MusicClass());
-	raylibModule.SetValue("Sound", SoundClass());
-	raylibModule.SetValue("AudioStream", AudioStreamClass());
-	raylibModule.SetValue("RenderTexture", RenderTextureClass());
-	raylibModule.SetValue("Shader", ShaderClass());
-	raylibModule.SetValue("Mesh", MeshClass());
-	raylibModule.SetValue("Material", MaterialClass());
-	raylibModule.SetValue("Model", ModelClass());
-	raylibModule.SetValue("ModelAnimation", ModelAnimationClass());
-	raylibModule.SetValue("Camera3D", Camera3DClass());
+Value Camera3DClass() {
+	static HostMap hostMap("raylib.Camera3D", BuildCamera3DClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
+}
+
+// Each program's raylib module holds that program's own class maps, so that
+// `x isa raylib.Image` holds for an image it loaded.  So these are not in the
+// module's template; they go into each copy (see RaylibIntrinsics.cpp).
+void AddTypeClasses(Value raylibModule) {
+	raylibModule.MapSet("Image", ImageClass());
+	raylibModule.MapSet("Texture", TextureClass());
+	raylibModule.MapSet("Font", FontClass());
+	raylibModule.MapSet("Wave", WaveClass());
+	raylibModule.MapSet("Music", MusicClass());
+	raylibModule.MapSet("Sound", SoundClass());
+	raylibModule.MapSet("AudioStream", AudioStreamClass());
+	raylibModule.MapSet("RenderTexture", RenderTextureClass());
+	raylibModule.MapSet("Shader", ShaderClass());
+	raylibModule.MapSet("Mesh", MeshClass());
+	raylibModule.MapSet("Material", MaterialClass());
+	raylibModule.MapSet("Model", ModelClass());
+	raylibModule.MapSet("ModelAnimation", ModelAnimationClass());
+	raylibModule.MapSet("Camera3D", Camera3DClass());
 }
 
 // Convert a Raylib Texture to a MiniScript map

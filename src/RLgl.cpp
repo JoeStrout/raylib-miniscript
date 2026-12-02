@@ -69,6 +69,13 @@ static int CubemapDataSize(int size, int format, int mipmapCount) {
 static rlRenderBatch* activeRenderBatch = nullptr;
 static PinnedResource activeRenderBatchHandle;
 
+void ResetRLglState() {
+	if (activeRenderBatch == nullptr) return;
+	rlSetRenderBatchActive(nullptr);
+	activeRenderBatch = nullptr;
+	activeRenderBatchHandle.Clear();
+}
+
 static rlRenderBatch* ValueToRenderBatch(Value value) {
 	return ResourcePtr<rlRenderBatch>(value);
 }

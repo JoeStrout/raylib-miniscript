@@ -11,6 +11,7 @@
 //  See notes/MATRIX_DESIGN.md for the API these intrinsics implement.
 //
 
+#include "HostMap.h"
 #include "MatrixInternal.h"
 #include "PRNG.g.h"
 #include "macros.h"
@@ -432,10 +433,8 @@ static bool ResizeMatrix(MatrixData* m, int newRows, int newCols, const char* wh
 // The Matrix class
 //--------------------------------------------------------------------------------
 
-const Value& MatrixClass() {
-	static ValueDict matrixClass;
-	static Value classValue;   // wrapped and GC-rooted at the end of the build
-	if (!classValue.IsNull()) return classValue;
+static Value BuildMatrixClass() {
+	ValueDict matrixClass;
 
 	// Matrix itself must hold a NULL handle.  Without this entry, `new Matrix`
 	// produces a map containing only __isa, and a lookup of `_handle` resolves
@@ -2171,14 +2170,16 @@ const Value& MatrixClass() {
 	// assign.  Grow it with m.reserve instead; this just refuses, by name.
 	matrixClass.SetValue(String("capacity="), Value::Null);
 
-	// Register the class under a short name.  Value.CodeForm consults it when
-	// stringifying an __isa entry, which is the difference between str(m)
-	// reporting `{"__isa": Matrix, ...}` and dumping every method in the class.
-	classValue = GCManager::NewMapFromDict(matrixClass);   // shares matrixClass's storage
-	GCManager::AddRoot(classValue);
-	Intrinsic::AddShortName(classValue, String("Matrix"));
+	return GCManager::NewMapFromDict(matrixClass);
+}
 
-	return classValue;
+// Each program's own copy (see HostMap.h).  Not frozen at the latch: scripts
+// extend it (matrixUtil adds methods to Matrix), and a program's copy is its
+// own business.  The display name is what makes str(x) report
+// {"__isa": Matrix, ...} rather than dumping every method in the class.
+Value MatrixClass() {
+	static HostMap hostMap("Matrix", BuildMatrixClass, nullptr, /*freezeAtLatch*/ false);
+	return hostMap.Get();
 }
 
 } // namespace MiniScript

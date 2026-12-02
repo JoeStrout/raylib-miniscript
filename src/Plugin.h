@@ -14,6 +14,7 @@
 #include "miniscript.h"
 #include "raylib.h"
 #include "MoreIntrinsics.h"
+#include "HostMap.h"
 
 // What a plugin provides, in one descriptor.  A plugin's plugin.cpp contains
 // exactly one MS_PLUGIN(...) line, naming its hooks.  To make a hook conditional,
@@ -80,18 +81,17 @@ bool PluginAddModule(const char* name) {
 		TraceLog(LOG_ERROR, "PLUGIN: module name '%s' is already taken", name);
 		return false;
 	}
+	static const char* moduleName;		// one per Fill, as is the module
+	moduleName = name;
 	Intrinsic f = Intrinsic::Create(String(name));
 	f.set_Code([](Context context, IntrinsicResult partialResult) -> IntrinsicResult {
-		// Built on first use, then wrapped and GC-rooted (see PhysicsCore.cpp).
-		static ValueDict module;
-		static Value moduleValue;
-		if (moduleValue.IsNull()) {
+		// Each program's own copy of a template built on first use (HostMap.h).
+		static HostMap hostMap(moduleName, [] {
+			ValueDict module;
 			Fill(module);
-			moduleValue = GCManager::NewMapFromDict(module);
-			GCManager::AddRoot(moduleValue);
-			FreezeAtLatch(moduleValue);
-		}
-		return IntrinsicResult(moduleValue);
+			return GCManager::NewMapFromDict(module);
+		});
+		return IntrinsicResult(hostMap.Get());
 	});
 	return true;
 }

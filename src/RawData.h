@@ -78,7 +78,7 @@ private:
 };
 
 // Get the RawData class (MiniScript intrinsic class)
-const Value& RawDataClass();
+Value RawDataClass();
 
 // Convert between MiniScript Value and BinaryData
 Value RawDataToValue(BinaryData* data);

@@ -6,6 +6,7 @@
 //  and gives scripts the `plugins` map for finding out what loaded.
 //
 
+#include "HostMap.h"
 #include "Plugin.h"
 #include "PluginEvents.h"
 #include "macros.h"
@@ -30,8 +31,9 @@ void AddPluginsIntrinsic() {
 	using namespace MiniScript;
 	Intrinsic f = Intrinsic::Create("plugins");
 	f.set_Code(INTRINSIC_LAMBDA {
-		static Value pluginsValue;
-		if (pluginsValue.IsNull()) {
+		// Each program's own copy (see HostMap.h); the template, and so the
+		// info maps it holds, is frozen.
+		static HostMap hostMap("plugins", [] {
 			ValueDict all;
 			for (const PluginState& p : States()) {
 				ValueDict info;
@@ -39,11 +41,9 @@ void AddPluginsIntrinsic() {
 				info.SetValue(String("version"), Value(String(p.hooks->version ? p.hooks->version : "")));
 				all.SetValue(String(p.name), GCManager::NewMapFromDict(info));
 			}
-			pluginsValue = GCManager::NewMapFromDict(all);
-			GCManager::AddRoot(pluginsValue);
-			FreezeAtLatch(pluginsValue);
-		}
-		return IntrinsicResult(pluginsValue);
+			return GCManager::NewMapFromDict(all);
+		});
+		return IntrinsicResult(hostMap.Get());
 	});
 }
 

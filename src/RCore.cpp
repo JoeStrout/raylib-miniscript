@@ -307,6 +307,26 @@ static AutomationEventList* GetAutomationEventListPtr(Value value) {
 // pointer into its resource box; this keeps that box alive meanwhile.
 bool scriptPollsWindowClose = false;
 
+// SetConfigFlags made with the window already open, which only happens after a
+// restart (a script's InitWindow normally comes after its SetConfigFlags).
+// InitWindow applies those that can change at runtime.
+static unsigned int pendingConfigFlags = 0;
+
+// The window state flags only a script decides.  A restart clears them, and
+// the next run sets them again as it did the first time; the ones the user
+// controls -- fullscreen, minimized, maximized, borderless -- stay as they are.
+static const unsigned int kScriptWindowFlags = FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_UNDECORATED
+	| FLAG_WINDOW_HIDDEN | FLAG_WINDOW_UNFOCUSED | FLAG_WINDOW_TOPMOST | FLAG_WINDOW_ALWAYS_RUN
+	| FLAG_WINDOW_MOUSE_PASSTHROUGH | FLAG_VSYNC_HINT;
+
+static void ApplyPendingConfigFlags() {
+	unsigned int flags = pendingConfigFlags & kScriptWindowFlags;
+	pendingConfigFlags = 0;
+#ifndef PLATFORM_WEB
+	if (flags != 0) SetWindowState(flags);
+#endif
+}
+
 static PinnedResource activeAutomationEventList;
 static AutomationEventList* activeAutomationEventListPtr = nullptr;
 // The script's map for that list (a GC root while set), so the events raylib
@@ -681,6 +701,63 @@ void ResetRaylibCallbackBridge() {
 	g_callbackBridgeState.loadFileTextCallback = Value::Null;
 	g_callbackBridgeState.saveFileTextCallback = Value::Null;
 	g_callbackBridgeState.invokingTraceLogCallback = false;
+}
+
+void ResetRCoreState() {
+	ResetRaylibCallbackBridge();
+	scriptPollsWindowClose = false;
+	pendingConfigFlags = 0;
+	if (automationEventRecording) StopAutomationEventRecording();
+	automationEventRecording = false;
+	SetActiveAutomationEventList(Value::Null, nullptr);
+}
+
+void CloseOpenFrame() {
+	if (!IsWindowReady()) return;
+	// Whatever the script had open, in the order it would have closed it.
+	// EndTextureMode also resets the viewport and both matrices, which undoes
+	// a 2D or 3D camera (and a script's own rlPushMatrix) as well.
+	rlDrawRenderBatchActive();
+	EndScissorMode();
+	EndShaderMode();
+	EndBlendMode();
+	EndTextureMode();
+	rlDisableDepthTest();
+	rlEnableBackfaceCulling();
+	rlDisableWireMode();
+	rlDisablePointMode();
+	rlSetLineWidth(1.0f);
+	rlEnableColorBlend();
+	SetDrawingActive(false);
+}
+
+void ResetRaylibSettings() {
+	SetTargetFPS(60);
+	SetExitKey(KEY_ESCAPE);
+	SetTraceLogLevel(LOG_INFO);
+	SetShapesTexture(Texture2D{}, Rectangle{});
+	SetTextLineSpacing(2);
+	SetGesturesEnabled(0x3FF);	// all of them, raylib's default
+	if (IsAudioDeviceReady()) {
+		SetMasterVolume(1.0f);
+		SetAudioStreamBufferSizeDefault(0);
+	}
+	if (IsWindowReady()) {
+		// EnableCursor moves the mouse to the center, so only if it is needed.
+		if (IsCursorHidden()) EnableCursor();
+		SetMouseCursor(MOUSE_CURSOR_DEFAULT);
+		SetMouseOffset(0, 0);
+		SetMouseScale(1.0f, 1.0f);
+#ifndef PLATFORM_WEB
+		ClearWindowState(kScriptWindowFlags);
+		SetWindowOpacity(1.0f);
+#if !defined(__APPLE__)	// macOS windows have no icon; GLFW only complains
+		SetWindowIcon(Image{});		// no data: the default icon
+#endif
+		SetWindowMinSize(0, 0);
+		SetWindowMaxSize(0, 0);
+#endif
+	}
 }
 
 static bool IsFunctionOrNull(Value callback) {
@@ -2078,9 +2155,16 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		int width = context.GetArg(0).IntValue();
 		int height = context.GetArg(1).IntValue();
 		String title = context.GetArg(2).ToString();
-		bool wasOpen = IsWindowReady();
+		// After a restart the window is still open, and the user's size and
+		// position for it stand (notes/RESTART.md).  What the script decides
+		// is applied again: its title, and the flags it set up beforehand.
+		if (IsWindowReady()) {
+			SetWindowTitle(title.c_str());
+			ApplyPendingConfigFlags();
+			return IntrinsicResult::Null;
+		}
 		InitWindow(width, height, title.c_str());
-		if (!wasOpen && IsWindowReady()) BumpGraphicsGeneration();
+		if (IsWindowReady()) BumpGraphicsGeneration();
 		return IntrinsicResult::Null;
 	});
 	raylibModule.SetValue("InitWindow", WithNote(i,
@@ -3024,7 +3108,10 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i.AddParam("flags");
 	i.set_Code(INTRINSIC_LAMBDA {
 		unsigned int flags = (unsigned int)context.GetArg(0).IntValue();
-		SetConfigFlags(flags);
+		// With the window already open (after a restart), InitWindow applies
+		// these instead of creating one.
+		if (IsWindowReady()) pendingConfigFlags |= flags;
+		else SetConfigFlags(flags);
 		return IntrinsicResult::Null;
 	});
 	raylibModule.SetValue("SetConfigFlags", WithNote(i,

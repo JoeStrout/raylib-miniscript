@@ -70,6 +70,7 @@ set(APP_SOURCES
     src/HttpModule.cpp
     src/InterpModule.cpp
     src/Sandbox.cpp
+    src/HostMap.cpp
     src/FileSystem.cpp
     src/HostPaths.cpp
     src/UserDisks.cpp
@@ -281,6 +282,7 @@ else()
         tests/fs_tests.cpp
         src/FileSystem.cpp
         src/Sandbox.cpp
+        src/HostMap.cpp
         src/loadfile.cpp
         src/external/miniz/miniz.c
         src/RawData.cpp
@@ -328,6 +330,7 @@ else()
         tests/interp_tests.cpp
         src/InterpModule.cpp
         src/Sandbox.cpp
+        src/HostMap.cpp
         ${MINISCRIPT_SOURCES}
     )
 

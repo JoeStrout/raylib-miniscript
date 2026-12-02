@@ -31,7 +31,8 @@
 
 namespace sandbox {
 
-// One-way.  There is deliberately no way to clear it.
+// One-way, as far as any script can tell: nothing a script can call clears it.
+// The host clears it only between runs, when every VM is gone (ResetForRestart).
 void Latch();
 bool IsLatched();
 
@@ -72,17 +73,29 @@ bool IsModal();
 // sees no keys, buttons, wheel, gestures, or drops.
 bool InputBlocked();
 
-// Host module and class maps (`file`, `raylib`, `FileHandle`...) are one Value
-// shared by every VM in the process, so a script that replaces a member
-// replaces it for all of them -- including a trusted interpreter, which must
-// not run code a sandboxed one supplied.  Register each such map as it is
-// built: it is frozen when the sandbox latches, or at once if it already has.
-// Not at registration, because a host's boot script may extend these maps.
-// Freezing is deep.
-void FreezeAtLatch(const MiniScript::Value& map);
+// Host module and class maps (`file`, `raylib`, `FileHandle`...) are each
+// program's own (see HostMap.h), but once sandboxed a program may not change
+// even its own: what it is allowed to do is decided at the latch, and a
+// program that could put back what the latch took away (or replace a binding
+// the sandbox wraps) would undo that.  Register each such map as it is built:
+// it is frozen when the sandbox latches, or at once if it already has.  Not at
+// registration, because a host's boot script may extend these maps.  Freezing
+// is deep.
+//
+// beforeFreeze, if given, is called on the map just before it is frozen: the
+// place for whatever the latch itself takes out of a map.
+//
+// A registered map is kept alive until the latch, whether or not anyone else
+// still holds it.
+void FreezeAtLatch(const MiniScript::Value& map, void (*beforeFreeze)(MiniScript::Value map) = nullptr);
 
 // Freeze everything registered so far.  Called when the sandbox latches.
 void FreezeHostMaps();
+
+// Back to the state at launch: unlatched, no trusted interpreter, not modal,
+// nothing waiting to be frozen.  Only for the host, between runs, when no VM
+// exists to notice (notes/RESTART.md).
+void ResetForRestart();
 
 } // namespace sandbox
 

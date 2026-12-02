@@ -6,6 +6,7 @@
 //
 
 #include "RaylibIntrinsics.h"
+#include "HostMap.h"
 #include "MoreIntrinsics.h"
 #include "RaylibTypes.h"
 #include "RawData.h"
@@ -33,6 +34,21 @@ void AddRTexturesMethods(ValueDict& raylibModule);
 // And one more for all the constants
 void AddConstants(ValueDict& raylibModule);
 
+static Value BuildRaylibModule() {
+	ValueDict raylibModule;
+	AddRAudioMethods(raylibModule);
+	AddRCoreMethods(raylibModule);
+	AddRLglMethods(raylibModule);
+	AddRModelsMethods(raylibModule);
+	AddRMathMethods(raylibModule);
+	AddRShapesMethods(raylibModule);
+	AddRTextMethods(raylibModule);
+	AddRTexturesMethods(raylibModule);
+	AddConstants(raylibModule);
+	AddTrustedInterpreterGuards(raylibModule);   // last: wraps bindings above
+	return GCManager::NewMapFromDict(raylibModule);
+}
+
 // Add intrinsics to the interpreter
 void AddRaylibIntrinsics() {
 	Intrinsic f;
@@ -44,34 +60,11 @@ void AddRaylibIntrinsics() {
 	f = Intrinsic::Create("Matrix");
 	f.set_Code(INTRINSIC_LAMBDA { return IntrinsicResult(MatrixClass()); });
 
-	// Create and register the main raylib module.  Built on first use, then
-	// wrapped and GC-rooted once; every later reference to the global `raylib`
-	// is a plain read of that Value.  (A host ValueDict is not reachable by the
-	// GC on its own, so the wrap has to happen here, where the dictionary is
-	// filled -- and keeping the Value means this accessor, which runs on every
-	// `raylib.Foo` that did not cache the module, costs nothing.)
+	// The raylib module: each program's own copy of a template built on first
+	// use (see HostMap.h), completed with that program's class maps.
 	f = Intrinsic::Create("raylib");
 	f.set_Code(INTRINSIC_LAMBDA {
-		static ValueDict raylibModule;
-		static Value raylibModuleValue;
-
-		if (raylibModuleValue.IsNull()) {
-			AddRAudioMethods(raylibModule);
-			AddRCoreMethods(raylibModule);
-			AddRLglMethods(raylibModule);
-			AddRModelsMethods(raylibModule);
-			AddRMathMethods(raylibModule);
-			AddRShapesMethods(raylibModule);
-			AddRTextMethods(raylibModule);
-			AddRTexturesMethods(raylibModule);
-			AddConstants(raylibModule);
-			AddTypeClasses(raylibModule);
-			AddTrustedInterpreterGuards(raylibModule);   // last: wraps bindings above
-			raylibModuleValue = GCManager::NewMapFromDict(raylibModule);
-			GCManager::AddRoot(raylibModuleValue);
-			FreezeAtLatch(raylibModuleValue);
-		}
-
-		return IntrinsicResult(raylibModuleValue);
+		static HostMap hostMap("raylib", BuildRaylibModule, AddTypeClasses);
+		return IntrinsicResult(hostMap.Get());
 	});
 }

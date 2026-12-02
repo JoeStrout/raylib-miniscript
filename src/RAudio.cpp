@@ -25,9 +25,11 @@ void AddRAudioMethods(ValueDict& raylibModule) {
 
 	i = Intrinsic::Create("");
 	i.set_Code(INTRINSIC_LAMBDA {
-		bool wasOpen = IsAudioDeviceReady();
+		// The host opens the device before any script runs, and raylib does not
+		// check: opening it again would make a second audio context.
+		if (IsAudioDeviceReady()) return IntrinsicResult::Null;
 		InitAudioDevice();
-		if (!wasOpen && IsAudioDeviceReady()) BumpAudioGeneration();
+		if (IsAudioDeviceReady()) BumpAudioGeneration();
 		return IntrinsicResult::Null;
 	});
 	raylibModule.SetValue("InitAudioDevice", WithNote(i,

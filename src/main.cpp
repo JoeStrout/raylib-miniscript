@@ -47,6 +47,7 @@ static String scriptSource;
 static String loadError;
 static String runtimeError;
 static Value stackTrace;           // stack trace list Value, captured on error
+static String bootScriptPath;      // the boot script, run again by `restart`
 
 //--------------------------------------------------------------------------------
 // Output callbacks for MiniScript
@@ -217,9 +218,12 @@ static void MountAppPayload(const char* scriptPath) {
 // address its own resources as /hw/... from its very first line.  Nothing here
 // restricts anything: until a script calls file.enterSandbox, paths that name
 // no mount still reach the host file system as before.
-static void MountDisksAtBoot(const char* scriptPath) {
+//
+// A restart mounts them all again, as at launch, but does not read
+// hostopts.txt again: it is part of the payload, which has not changed.
+static void MountDisksAtBoot(const char* scriptPath, bool readHostOptions = true) {
 	MountAppPayload(scriptPath);
-	userdisks::LoadHostOptions(PayloadDir(scriptPath));
+	if (readHostOptions) userdisks::LoadHostOptions(PayloadDir(scriptPath));
 	userdisks::MountAtBoot();
 }
 
@@ -235,11 +239,6 @@ void InitMiniScript() {
 	SetVersionPlatform("Web");
 #endif
 	ResetRaylibCallbackBridge();
-
-	interpreter = Interpreter::New();
-	interpreter.set_standardOutput(&Print);
-	interpreter.set_errorOutput(&PrintErr);
-	interpreter.set_implicitOutput(&Print);
 
 	// Add Raylib intrinsics
 	AddRaylibIntrinsics();
@@ -285,6 +284,15 @@ void InitMiniScript() {
 	printf("MiniScript interpreter initialized with Raylib intrinsics\n");
 }
 
+// The interpreter for one run of the boot script.  The intrinsics, registered
+// once by InitMiniScript, outlast it; everything it builds does not.
+static void NewInterpreter() {
+	interpreter = Interpreter::New();
+	interpreter.set_standardOutput(&Print);
+	interpreter.set_errorOutput(&PrintErr);
+	interpreter.set_implicitOutput(&Print);
+}
+
 //--------------------------------------------------------------------------------
 // Run the loaded script
 //--------------------------------------------------------------------------------
@@ -307,6 +315,8 @@ void RunScript() {
 //--------------------------------------------------------------------------------
 // Main loop
 //--------------------------------------------------------------------------------
+
+static void Restart();   // see "Teardown and restart" below
 
 void MainLoop() {
 	// Writes the last slice made through a real path raylib was handed
@@ -344,6 +354,7 @@ void MainLoop() {
 			// Resources the script flagged with autoUnload and has dropped.
 			// (A no-op if the slice ended mid-frame; EndDrawing gets them.)
 			ProcessPendingUnloads();
+			if (RestartRequested(interpreter)) Restart();
 		} else {
 			scriptState = COMPLETE;
 			printf("Script finished\n");
@@ -391,14 +402,80 @@ void MainLoop() {
 }
 
 //--------------------------------------------------------------------------------
-// Cleanup
+// Teardown and restart (see notes/RESTART.md)
 //--------------------------------------------------------------------------------
 
-void CleanupMiniScript() {
-	PluginsShutdown();
-	ResetRaylibCallbackBridge();
+// Everything a run built, gone: every VM, every resource, the mounts, and the
+// settings it changed.  A warm teardown keeps the window and the audio device
+// open, for `restart` to boot into; otherwise they close too, as the process
+// ends.  Every way out of a run comes through here, so the teardown a restart
+// depends on is the one that runs on every exit.
+static void Teardown(bool warm) {
+	// Whatever drawing the script left open, closed, so that unloading starts
+	// from a clean GL state.
+	CloseOpenFrame();
+
+	// Every VM.  After this no script code runs, so nothing below can be
+	// watched or interrupted by one.
 	interpreter = nullptr;   // releases the shared InterpreterStorage
+	stackTrace = Value::Null;
+	TeardownInterpreters();
+	ResetRCoreState();       // its callbacks hold an Interpreter
+	ResetRLglState();
+
+	// Every resource nobody unloaded, before the collector can delete its box.
+	UnloadAllResources();
+
+	// What the run left behind in the host.
+	ResetMoreIntrinsicsState();
+	ResetHttpState();
+	userdisks::ClearDroppedFiles();
+	sandbox::ResetForRestart();
+	if (warm) ResetRaylibSettings();
+
+	// Everything the run held is unreachable now.  Collecting it closes any
+	// file a script left open, flushing its writes -- so before unmounting.
+	GCManager::FullCollectGarbage();
+
+	fs::FlushDeferredHostWrite();
 	fs::CloseAllMounts();    // a writable backend may have buffered state to flush
+
+	if (warm) {
+		PluginsReset();
+		return;
+	}
+	PluginsShutdown();
+	if (IsAudioDeviceReady()) CloseAudioDevice();
+	if (IsWindowReady()) CloseWindow();
+}
+
+// Start a run of the boot script: its disks, a fresh interpreter, its source.
+static void Boot(bool firstBoot) {
+	const char* path = bootScriptPath.c_str();
+	if (!firstBoot) {
+#ifdef PLATFORM_WEB
+		MountDisksAtBoot("assets/main.ms", false);
+#else
+		MountDisksAtBoot(path, false);
+#endif
+		UpdateScriptDir(path);
+	}
+	NewInterpreter();
+	scriptState = LOADING;
+	loadError = "";
+	runtimeError = "";
+#ifdef PLATFORM_WEB
+	// The source fetched at launch: the server's copy has not changed.
+	if (firstBoot) loadMainScript(path);
+#else
+	loadScriptFromFile(path);
+#endif
+}
+
+static void Restart() {
+	printf("Restarting\n");
+	Teardown(true);
+	Boot(false);
 }
 
 //--------------------------------------------------------------------------------
@@ -496,14 +573,16 @@ int main(int argc, char *argv[]) {
 
 	// Initialize MiniScript
 	InitMiniScript();
+	SnapshotLaunchEnvironment();
 
 	// Load the main script
 #ifdef PLATFORM_WEB
 	SetShellArgs({ String("assets/main.ms") });
-	loadMainScript("assets/main.ms");
+	bootScriptPath = "assets/main.ms";
 #else
-	loadScriptFromFile(scriptPath);
+	bootScriptPath = scriptPath;
 #endif
+	Boot(true);
 
 	// Main loop
 #ifdef PLATFORM_WEB
@@ -541,10 +620,7 @@ int main(int argc, char *argv[]) {
 	bool exitRequested = interpreter.ExitRequested();
 	int exitCode = interpreter.ExitCode();
 
-	// Cleanup
-	CleanupMiniScript();
-	if (IsAudioDeviceReady()) CloseAudioDevice();
-	if (IsWindowReady()) CloseWindow();
+	Teardown(false);
 
 	// A script that failed should not report success, unless it chose its own
 	// result code by calling `exit`.

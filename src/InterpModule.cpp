@@ -20,10 +20,12 @@
 
 #include "InterpModule.h"
 #include "Sandbox.h"
+#include "HostMap.h"
 #include "miniscript.h"
 #include "macros.h"
 #include <stdio.h>
 #include <vector>
+#include <set>
 
 namespace MiniScript {
 
@@ -322,7 +324,22 @@ static void (*g_trustedEnvProvider)(ValueDict& env) = nullptr;
 // needs: its message functions, the `modal` flag, and what the host's provider
 // adds.  These functions check that the trusted interpreter is the one running,
 // so handing one to an untrusted child it created gains that child nothing.
+//
+// Built once, as a template that each trusted interpreter (one per run; see
+// notes/RESTART.md) gets a copy of: the intrinsics in it are registered for
+// the life of the process, so building it per run would add more every time.
+static Value BuildTrustedEnvTemplate();
+
 static Value BuildTrustedEnv() {
+	static Value templateValue;
+	if (templateValue.IsNull()) {
+		templateValue = BuildTrustedEnvTemplate();
+		GCManager::AddRoot(templateValue);
+	}
+	return templateValue.MapConcat(Value::Null);
+}
+
+static Value BuildTrustedEnvTemplate() {
 	ValueDict env;
 	Intrinsic f;
 	// First, so the host's keys can never replace post, takeMessages or modal.
@@ -379,13 +396,33 @@ static void UpdateModal(InterpHandle* h) {
 }
 
 //--------------------------------------------------------------------------------
+// Restart requests
+//--------------------------------------------------------------------------------
+
+// Which VMs have called `restart` (MoreIntrinsics.cpp).  The request belongs to
+// the VM that made it, as an exit request does, but a VM has no field for it,
+// so it is kept here.  It stands only together with that VM's exit request:
+// `exit` forgets it, and a VM reset (which clears the exit request) leaves an
+// entry that RestartRequested then ignores.  So an entry can be stale, never
+// wrong.
+static std::set<void*> g_restartRequests;
+
+void NoteRestartRequest(void* vm) { g_restartRequests.insert(vm); }
+void ForgetRestartRequest(void* vm) { g_restartRequests.erase(vm); }
+
+bool RestartRequested(Interpreter& interp) {
+	if (IsNull(interp) || !interp.ExitRequested()) return false;
+	return g_restartRequests.count((void*)interp.vm()) > 0;
+}
+
+//--------------------------------------------------------------------------------
 // The Interp class
 //--------------------------------------------------------------------------------
 
-const Value& InterpClass() {
-	static ValueDict interpClass;
-	static Value classValue;   // wrapped and GC-rooted at the end of the build
-	if (!classValue.IsNull()) return classValue;
+Value InterpClass();
+
+static Value BuildInterpClass() {
+	ValueDict interpClass;
 
 	interpClass.SetValue(kHandle(), Value::Null);
 
@@ -707,6 +744,18 @@ const Value& InterpClass() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
+		// Like exit, only a request: the child has stopped, and whether
+		// anything restarts is up to whoever drives it.
+		return IntrinsicResult(RestartRequested(h->interp) ? Value::one : Value::zero);
+	});
+	interpClass.SetValue("restartRequested", WithNote(f,
+		"true if the child called `restart`; it has stopped, and restarting is up to you"));
+
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.set_Code(INTRINSIC_LAMBDA {
+		InterpHandle* h = GetHandle(context);
+		if (h == nullptr) return IntrinsicResult::Null;
 		return IntrinsicResult(Value(h->interp.ExitCode()));
 	});
 	// the result code the child passed to `exit`, or 0
@@ -777,12 +826,13 @@ const Value& InterpClass() {
 		"return and clear whatever the child has printed since the last call "
 		"(null if nothing)"));
 
-	classValue = GCManager::NewMapFromDict(interpClass);   // shares interpClass's storage
-	GCManager::AddRoot(classValue);
-	sandbox::FreezeAtLatch(classValue);
-	Intrinsic::AddShortName(classValue, String("Interp"));
+	return GCManager::NewMapFromDict(interpClass);
+}
 
-	return classValue;
+// Each program's own copy (see HostMap.h).
+Value InterpClass() {
+	static HostMap hostMap("Interp", BuildInterpClass);
+	return hostMap.Get();
 }
 
 } // namespace MiniScript
@@ -825,6 +875,20 @@ void StepTrustedInterpreter() {
 		fprintf(stderr, "[trusted] %s\n", ErrorTypes::DescribeError(err).c_str());
 	}
 	UpdateModal(h);
+}
+
+void TeardownInterpreters() {
+	using namespace MiniScript;
+	// The trusted interpreter is the only one the host holds; every other is
+	// owned by script values, and goes when they are collected.
+	InterpHandle* h = g_trusted;
+	g_trusted = nullptr;
+	if (h != nullptr) {
+		GCManager::RemoveRoot(h->handle);
+		h->Dispose();
+	}
+	g_activeChild = nullptr;
+	g_restartRequests.clear();
 }
 
 void SetTrustedEnvProvider(void (*provider)(MiniScript::ValueDict& env)) {

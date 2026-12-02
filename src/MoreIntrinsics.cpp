@@ -602,6 +602,20 @@ static IntrinsicResult intrinsic_exit(Context context, IntrinsicResult partialRe
 	Value resultCode = context.GetVar("resultCode");
 	int code = resultCode.IsNull() ? 0 : (int)resultCode.IntValue();
 	context.vm.RequestExit(code);
+	ForgetRestartRequest((void*)&context.vm);	// an exit, not a restart
+	return IntrinsicResult::Null;
+}
+
+static IntrinsicResult intrinsic_restart(Context context, IntrinsicResult partialResult) {
+	// The trusted interpreter is the host's own UI: it has no use for this,
+	// and nothing should be able to make it restart the host.
+	if (sandbox::IsTrustedRunning()) return IntrinsicResult::Null;
+	// Recorded like `exit`: it stops the calling VM, and whoever drives that
+	// VM decides what it means.  For the main interpreter, our main loop tears
+	// the run down and boots again (notes/RESTART.md); for a child, the
+	// parent reads Interp.restartRequested.
+	context.vm.RequestExit(0);
+	NoteRestartRequest((void*)&context.vm);
 	return IntrinsicResult::Null;
 }
 
@@ -862,6 +876,68 @@ void SetVersionPlatform(String platform) {
 	});
 }
 
+//--------------------------------------------------------------------------------
+// Restart support (notes/RESTART.md)
+//--------------------------------------------------------------------------------
+
+// The environment as it was before any script ran.  Host code writes through to
+// the process environment (setEnvVar), and a script's writes to `env` stay in
+// the map, so both have to go back to this for the next run.
+static std::vector<std::pair<std::string, std::string>> launchEnv;
+
+void SnapshotLaunchEnvironment() {
+	launchEnv.clear();
+	ValueDict env = envMapRef();
+	for (Value key : env.Keys()) {
+		Value value = env.Lookup(key, Value::Null);
+		launchEnv.push_back({ key.ToString().c_str(), value.ToString().c_str() });
+	}
+}
+
+static void RestoreLaunchEnvironment() {
+	ValueDict env = envMapRef();
+#ifndef PLATFORM_WEB
+	std::set<std::string> launchKeys;
+	for (auto& kv : launchEnv) launchKeys.insert(kv.first);
+	std::vector<std::string> added;
+	for (Value key : env.Keys()) {
+		if (!key.IsString()) continue;
+		std::string k = key.ToString().c_str();
+		if (!launchKeys.count(k)) added.push_back(k);
+	}
+	for (const std::string& k : added) {
+	#if defined(_WIN32)
+		_putenv_s(k.c_str(), "");
+	#else
+		unsetenv(k.c_str());
+	#endif
+	}
+#endif
+	env.Clear();	// (and so the map, which shares its storage)
+	for (auto& kv : launchEnv) setEnvVar(kv.first.c_str(), kv.second.c_str());
+}
+
+#ifdef PLATFORM_WEB
+template<typename T> static void CloseFetches(std::map<long, T>& fetches) {
+	for (auto& pair : fetches) {
+		if (pair.second.fetch != nullptr) emscripten_fetch_close(pair.second.fetch);
+	}
+	fetches.clear();
+}
+#endif
+
+void ResetMoreIntrinsicsState() {
+	RestoreLaunchEnvironment();
+	frozenImportDirs().clear();
+	importPathFrozen = false;
+#ifdef PLATFORM_WEB
+	// Nobody is left to collect these.  (The import caches stay: the files on
+	// the server have not changed.)
+	CloseFetches(activeImportFetches);
+	CloseFetches(activeRunFetches);
+#endif
+}
+
 void AddMoreIntrinsics() {
 	// Import a MiniScript library by name, searching MS_IMPORT_PATH; stores the module under that name and returns it
 	Intrinsic importFunc = Intrinsic::Create("import");
@@ -877,6 +953,12 @@ void AddMoreIntrinsics() {
 	exitFunc.set_Code(&intrinsic_exit);
 	SetNote(exitFunc,
 		"Exit the program with the given result code (default 0)");
+
+	Intrinsic restartFunc = Intrinsic::Create("restart");
+	restartFunc.set_Code(&intrinsic_restart);
+	SetNote(restartFunc,
+		"Start the program over: tear down everything it made and run the boot script again "
+		"from the top, keeping only the window (its size and position) and the audio device");
 
 	// Get a map of all environment variables
 	Intrinsic envFunc = Intrinsic::Create("env");

@@ -20,6 +20,7 @@
 //  everything below behaves exactly as it did before the fs layer existed.
 //
 
+#include "HostMap.h"
 #include "FileModule.h"
 #include "miniscript.h"
 #include "RawData.h"
@@ -57,21 +58,28 @@ static const Value& _handleKey() {
 	return k;
 }
 
+// The module and the FileHandle class prototype, filled once by
+// AddFileModuleIntrinsics: the templates of each program's own copies (see
+// HostMap.h).
 static ValueDict fileModule;
 static ValueDict fileHandleClass;
 
-// The module and the FileHandle class prototype, as Values: each wrapped and
-// GC-rooted once, where its dictionary is filled (see AddFileModuleIntrinsics).
-// A host ValueDict is not reachable by the GC on its own, so wrapping one only
-// on the first script access would leave its contents collectable in between.
-// Holding the Value also means the accessors below -- and the per-instance
-// __isa assignment in file.open -- are plain reads, with nothing to look up.
-static Value fileModuleValue;
-static Value fileHandleClassValue;
+static Value BuildFileModule() { return GCManager::NewMapFromDict(fileModule); }
+static Value BuildFileHandleClass() { return GCManager::NewMapFromDict(fileHandleClass); }
+static void RemoveMountFunctions(Value module);
 
-static Value FileHandleClassMap() {
-	return fileHandleClassValue;
+static HostMap& FileModuleHostMap() {
+	static HostMap hostMap("file", BuildFileModule, nullptr, true, RemoveMountFunctions);
+	return hostMap;
 }
+
+static HostMap& FileHandleHostMap() {
+	static HostMap hostMap("FileHandle", BuildFileHandleClass);
+	return hostMap;
+}
+
+static Value FileModuleMap() { return FileModuleHostMap().Get(); }
+static Value FileHandleClassMap() { return FileHandleHostMap().Get(); }
 
 // Pull the fs::OpenFile out of a FileHandle instance, or null if it is not one.
 static fs::OpenFile* OpenFileFor(Value self) {
@@ -476,22 +484,26 @@ static IntrinsicResult intrinsic_enterSandbox(Context context, IntrinsicResult p
 	// still rewrite env.MS_IMPORT_PATH afterwards it would have a read
 	// primitive over every .ms file on the disk.
 	FreezeImportPath();
-	// What is mounted is the user's business alone once sandboxed, so the
-	// mount calls a program could make go away entirely, for every VM.  (The
-	// trusted interpreter has its own, in its env; see
-	// AddTrustedFileFunctions.)  An application that never latches -- Soda --
-	// keeps both, and so does boot code before the latch.
-	fileModuleValue.MapRemove(Value("mountAppData"));
-	fileModuleValue.MapRemove(Value("unmount"));
+	// Freezing runs RemoveMountFunctions on every program's `file`.
+	FreezeHostMaps();
+	fs::EnterSandbox();
+	return IntrinsicResult::Null;
+}
+
+// What is mounted is the user's business alone once sandboxed, so the mount
+// calls a program could make go away entirely, from every program's `file`, as
+// it is frozen at the latch.  (The trusted interpreter has its own, in its env;
+// see AddTrustedFileFunctions.)  An application that never latches -- Soda --
+// keeps them, and so does boot code before the latch.
+static void RemoveMountFunctions(Value module) {
+	module.MapRemove(Value("mountAppData"));
+	module.MapRemove(Value("unmount"));
 	// A drop is the user choosing a disk, but which slot it goes in is the
 	// trusted UI's call, and a program that could clear the queue first (it
 	// runs earlier in the frame) could swallow the drop.  file.droppedFiles
 	// and file.dropPosition stay: they only report.
-	fileModuleValue.MapRemove(Value("mountDropped"));
-	fileModuleValue.MapRemove(Value("clearDroppedFiles"));
-	FreezeHostMaps();
-	fs::EnterSandbox();
-	return IntrinsicResult::Null;
+	module.MapRemove(Value("mountDropped"));
+	module.MapRemove(Value("clearDroppedFiles"));
 }
 
 //--------------------------------------------------------------------------------
@@ -722,7 +734,7 @@ static IntrinsicResult intrinsic_FileHandle(Context context, IntrinsicResult par
 }
 
 static IntrinsicResult intrinsic_File(Context context, IntrinsicResult partialResult) {
-	return IntrinsicResult(fileModuleValue);
+	return IntrinsicResult(FileModuleMap());
 }
 
 void AddFileModuleIntrinsics() {
@@ -1032,17 +1044,8 @@ void AddFileModuleIntrinsics() {
 	fileHandleClass.SetValue("atEnd", WithNote(i,
 		"Get whether the file position is at the end of the file (an error if the file is not open)"));
 
-	// Wrap and root both maps now that they are built (see the Values above).
-	fileModuleValue = GCManager::NewMapFromDict(fileModule);
-	GCManager::AddRoot(fileModuleValue);
-	fileHandleClassValue = GCManager::NewMapFromDict(fileHandleClass);
-	GCManager::AddRoot(fileHandleClassValue);
-	FreezeAtLatch(fileModuleValue);
-	FreezeAtLatch(fileHandleClassValue);
-
-	// Register the class under a short name, so str(f) reports
-	// {"__isa": FileHandle, ...} rather than dumping every method.
-	Intrinsic::AddShortName(FileHandleClassMap(), String("FileHandle"));
+	FileModuleHostMap().Prepare();
+	FileHandleHostMap().Prepare();
 
 	// Register global 'file' and 'FileHandle' intrinsics
 	Intrinsic f;
