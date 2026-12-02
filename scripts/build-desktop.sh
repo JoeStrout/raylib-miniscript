@@ -60,8 +60,11 @@ fi
 
 # Rebuild raylib if the library is missing or was built from a different raylib
 # commit (e.g. after moving the submodule to a new release) or for a different
-# macOS deployment target. The stamp file records both for the current libraylib.a.
-RAYLIB_COMMIT="$(git -C raylib rev-parse HEAD 2>/dev/null) macos=${MACOSX_DEPLOYMENT_TARGET:-none}"
+# macOS deployment target or with different flags. The stamp file records all
+# three for the current libraylib.a.
+# raylib leaves JPG (and TGA) loading off by default; file.loadImage needs JPG.
+RAYLIB_CFLAGS="-DSUPPORT_FILEFORMAT_JPG=1"
+RAYLIB_COMMIT="$(git -C raylib rev-parse HEAD 2>/dev/null) macos=${MACOSX_DEPLOYMENT_TARGET:-none} cflags=$RAYLIB_CFLAGS"
 RAYLIB_STAMP="build/raylib-commit.txt"
 if [ ! -f "raylib/src/libraylib.a" ] || [ "$(cat "$RAYLIB_STAMP" 2>/dev/null)" != "$RAYLIB_COMMIT" ]; then
     echo -e "${YELLOW}Building raylib...${NC}"
@@ -72,7 +75,7 @@ if [ ! -f "raylib/src/libraylib.a" ] || [ "$(cat "$RAYLIB_STAMP" 2>/dev/null)" !
     # the resulting libraylib.a. We don't expect raylib sources to change often,
     # so the cost of a full rebuild is worth avoiding a bad link.
     rm -f raylib/src/*.o
-    make -C raylib/src
+    make -C raylib/src CUSTOM_CFLAGS="$RAYLIB_CFLAGS"
     rc=$?
     rm -f raylib/src/*.o
     if [ $rc -ne 0 ]; then

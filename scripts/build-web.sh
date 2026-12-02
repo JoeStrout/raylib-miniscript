@@ -74,7 +74,9 @@ fi
 # WebGL link options in CMakeLists.txt.
 RAYLIB_GRAPHICS="GRAPHICS_API_OPENGL_ES3"
 RAYLIB_LIB="raylib/src/libraylib.web.a"
-RAYLIB_COMMIT="$(git -C raylib rev-parse HEAD 2>/dev/null) $RAYLIB_GRAPHICS"
+# raylib leaves JPG (and TGA) loading off by default; file.loadImage needs JPG.
+RAYLIB_CFLAGS="-DSUPPORT_FILEFORMAT_JPG=1"
+RAYLIB_COMMIT="$(git -C raylib rev-parse HEAD 2>/dev/null) $RAYLIB_GRAPHICS cflags=$RAYLIB_CFLAGS"
 RAYLIB_STAMP="build-web/raylib-commit.txt"
 if [ ! -f "$RAYLIB_LIB" ] || [ "$(cat "$RAYLIB_STAMP" 2>/dev/null)" != "$RAYLIB_COMMIT" ]; then
     echo -e "${YELLOW}Raylib web library missing or out of date; building raylib for web...${NC}"
@@ -84,7 +86,7 @@ if [ ! -f "$RAYLIB_LIB" ] || [ "$(cat "$RAYLIB_STAMP" 2>/dev/null)" != "$RAYLIB_
     # can't pick up these web objects). We don't expect raylib sources to change
     # often, so the cost of a full rebuild is worth avoiding a bad link.
     rm -f raylib/src/*.o
-    make -C raylib/src PLATFORM=PLATFORM_WEB GRAPHICS=$RAYLIB_GRAPHICS
+    make -C raylib/src PLATFORM=PLATFORM_WEB GRAPHICS=$RAYLIB_GRAPHICS CUSTOM_CFLAGS="$RAYLIB_CFLAGS"
     rc=$?
     rm -f raylib/src/*.o
     if [ $rc -ne 0 ] || [ ! -f "$RAYLIB_LIB" ]; then
