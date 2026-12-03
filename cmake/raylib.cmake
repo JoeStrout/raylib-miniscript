@@ -27,7 +27,12 @@ endif()
 
 add_library(raylib STATIC ${RAYLIB_SOURCES})
 target_include_directories(raylib PUBLIC ${RAYLIB_SRC})
-target_include_directories(raylib PRIVATE ${RAYLIB_SRC}/external/glfw/include)
+if(EMSCRIPTEN)
+    target_include_directories(raylib PRIVATE ${RAYLIB_SRC}/external/glfw/include)
+else()
+    # Public on the desktop, where the host calls GLFW itself (RCore.cpp).
+    target_include_directories(raylib PUBLIC ${RAYLIB_SRC}/external/glfw/include)
+endif()
 
 # raylib leaves JPG (and TGA) loading off by default; file.loadImage needs JPG.
 target_compile_definitions(raylib PRIVATE SUPPORT_FILEFORMAT_JPG=1)

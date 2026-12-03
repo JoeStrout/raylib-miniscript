@@ -824,7 +824,7 @@
 |UnloadVrStereoConfig |**config** |Unload VR stereo config properties. Not supported on web |
 |OpenURL |**url** |Open a URL in the default browser. Refused (does nothing) once sandboxed |
 |SetClipboardText |**text** |Set clipboard text content |
-|GetClipboardText | |Get the clipboard's text content |
+|GetClipboardText | |Get the clipboard's text content, or null if it holds no text |
 |EnableEventWaiting | |Enable waiting for events on EndDrawing(), no automatic event polling. Not supported on web |
 |DisableEventWaiting | |Disable waiting for events on EndDrawing(), automatic events polling. Not supported on web |
 |GetClipboardImage | |Get clipboard image (desktop only) |

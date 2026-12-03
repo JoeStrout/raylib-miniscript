@@ -26,6 +26,11 @@
 #include <string>
 #include <vector>
 
+#ifndef PLATFORM_WEB
+#define GLFW_INCLUDE_NONE
+#include "GLFW/glfw3.h"
+#endif
+
 #ifdef PLATFORM_WEB
 #include <emscripten.h>
 
@@ -3028,10 +3033,24 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 
 	i = Intrinsic::Create("");
 	i.set_Code(INTRINSIC_LAMBDA {
+	#ifndef PLATFORM_WEB
+		// A clipboard holding something other than text makes GLFW raise
+		// GLFW_FORMAT_UNAVAILABLE, which raylib logs as a warning every time,
+		// though the empty result already says as much.  Pass on every other
+		// error; that code also reports real failures elsewhere in GLFW.
+		static GLFWerrorfun raylibHandler = nullptr;
+		raylibHandler = glfwSetErrorCallback([](int code, const char* desc) {
+			if (code != GLFW_FORMAT_UNAVAILABLE && raylibHandler) raylibHandler(code, desc);
+		});
+		const char* text = GetClipboardText();
+		glfwSetErrorCallback(raylibHandler);
+		return IntrinsicResult(text);
+	#else
 		return IntrinsicResult(GetClipboardText());
+	#endif
 	});
 	raylibModule.SetValue("GetClipboardText", WithNote(i,
-		"Get the clipboard's text content"));
+		"Get the clipboard's text content, or null if it holds no text"));
 
 	i = Intrinsic::Create("");
 	i.set_Code(INTRINSIC_LAMBDA {
