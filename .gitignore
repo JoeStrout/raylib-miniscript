@@ -20,6 +20,9 @@ dist/
 .DS_Store
 Thumbs.db
 
+# Personal scripts
+scripts/sync-test-machine.sh
+
 # Claude stuff
 .claude
 memory
