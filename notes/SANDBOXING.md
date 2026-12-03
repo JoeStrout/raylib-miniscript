@@ -202,7 +202,14 @@ showing (and saving) the old contents.  And `env.diskActivity(mountName)`:
 "write" or "read" if the disk has done that since last asked (asking clears
 it), for disk activity lights.  Every backend notes each operation as it is
 attempted, whoever attempts it.  And `env.droppedPath(index)`: the host path
-of a dropped file, so a file dialog that is open can go to a drop.
+of a dropped file, so a file dialog that is open can go to a drop.  And
+`env.drives`: the drives a file browser should offer, as `{path, name}` maps,
+the system disk first, asked fresh each call since drives come and go.  On
+Windows every drive letter (`"C:/"`); on macOS `/` (named for its volume) and
+the rest of `/Volumes`; on Linux `/` ("File System") and whatever is mounted
+under `/media`, `/run/media` or `/mnt`, where automounters put removable
+drives.  It lists what is mounted; mounting a newly inserted drive is the
+system's job (udisks on a desktop), not the browser's.
 
 ## A trusted interpreter
 
@@ -599,9 +606,9 @@ file browser would not know where home is.  `SetTrustedEnvProvider` (in
 host add keys as the env is built, before `post`, `takeMessages` and `modal`,
 which therefore always win.  `main.cpp` adds `homeDir`, `documentsDir`,
 `downloadsDir`, `desktopDir`, `volumesDir` (`/Volumes` on macOS, `/` on Linux,
-empty on Windows) and `appDataDir`, the last for a browser that keeps its own
-settings, such as favorite folders.  None of them on web, where there is no
-host to browse.  A folder the user does not have is an empty string.
+empty on Windows; see also `env.drives`) and `appDataDir`, the last for a
+browser that keeps its own settings, such as favorite folders.  None of them
+on web, where there is no host to browse.  A folder the user does not have is an empty string.
 
 `assets/trusted_demo.ms` (with `assets/trusted_browser.ms` as its trusted half)
 is the manual test: it sandboxes itself, asks for a disk with U or I, counts

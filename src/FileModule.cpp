@@ -31,6 +31,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <string>
 #include <vector>
 
 #if _WIN32 || _WIN64
@@ -44,6 +45,7 @@
 	#include <libgen.h>
 	#include <limits.h>
 	#include <stdlib.h>
+	#include <dirent.h>
 	#define PATHSEP '/'
 #endif
 
@@ -674,6 +676,102 @@ static IntrinsicResult intrinsic_trustedDroppedPath(Context context, IntrinsicRe
 	return IntrinsicResult(files[index].hostPath);
 }
 
+// The drives a file browser should offer, as maps of {path, name}, the system
+// disk first.  Asked fresh each time, since a USB drive can come and go.
+//   Windows  every drive letter: {"C:/", "C:"}
+//   macOS    the boot volume as "/", then everything else in /Volumes
+//   Linux    "/" as "File System", then whatever is mounted under /media,
+//            /run/media or /mnt -- where desktop automounters (udisks) and
+//            most manual setups put removable drives
+typedef std::vector<std::pair<std::string, std::string> > DriveList;   // path, name
+
+static void AddDrive(DriveList& list, const std::string& path, const std::string& name) {
+	for (size_t k = 0; k < list.size(); k++) if (list[k].first == path) return;
+	list.push_back(std::make_pair(path, name));
+}
+
+#if !WINDOWS && !defined(__APPLE__)
+// /proc/mounts escapes space, tab, newline and backslash as \ooo octal.
+static std::string UnescapeMountPath(const std::string& s) {
+	std::string out;
+	for (size_t i = 0; i < s.size(); i++) {
+		if (s[i] == '\\' && i + 3 < s.size()) {
+			int v = 0;
+			bool ok = true;
+			for (int j = 1; j <= 3; j++) {
+				char c = s[i + j];
+				if (c < '0' || c > '7') { ok = false; break; }
+				v = v * 8 + (c - '0');
+			}
+			if (ok) { out += (char)v; i += 3; continue; }
+		}
+		out += s[i];
+	}
+	return out;
+}
+
+static bool HasPrefixDir(const std::string& path, const char* dir) {
+	size_t n = strlen(dir);
+	return path.size() > n + 1 && path.compare(0, n, dir) == 0 && path[n] == '/';
+}
+#endif
+
+static IntrinsicResult intrinsic_trustedDrives(Context context, IntrinsicResult partialResult) {
+	if (!RequireTrusted(context, "env.drives")) return IntrinsicResult::Null;
+	DriveList drives;
+#if WINDOWS
+	DWORD mask = GetLogicalDrives();
+	for (int k = 0; k < 26; k++) {
+		if (!(mask & (1u << k))) continue;
+		char root[4] = { (char)('A' + k), ':', '/', 0 };
+		AddDrive(drives, root, std::string(root, 2));
+	}
+#elif defined(__APPLE__)
+	std::string rootName = "Macintosh HD";
+	std::vector<std::string> others;
+	DIR* dir = opendir("/Volumes");
+	if (dir != NULL) {
+		while (struct dirent* entry = readdir(dir)) {
+			std::string name = entry->d_name;
+			if (name.empty() || name[0] == '.' || name.compare(0, 10, "com.apple.") == 0) continue;
+			std::string path = "/Volumes/" + name;
+			char real[PATH_MAX];
+			if (realpath(path.c_str(), real) == NULL) continue;
+			if (strcmp(real, "/") == 0) rootName = name;
+			else others.push_back(name);
+		}
+		closedir(dir);
+	}
+	AddDrive(drives, "/", rootName);
+	for (size_t k = 0; k < others.size(); k++) AddDrive(drives, "/Volumes/" + others[k], others[k]);
+#else
+	AddDrive(drives, "/", "File System");
+	FILE* f = fopen("/proc/mounts", "r");
+	if (f == NULL) f = fopen("/etc/mtab", "r");
+	if (f != NULL) {
+		char line[4096];
+		while (fgets(line, sizeof(line), f) != NULL) {
+			char device[1024], mountPoint[2048];
+			if (sscanf(line, "%1023s %2047s", device, mountPoint) != 2) continue;
+			std::string path = UnescapeMountPath(mountPoint);
+			if (!HasPrefixDir(path, "/media") && !HasPrefixDir(path, "/run/media")
+					&& !HasPrefixDir(path, "/mnt")) continue;
+			size_t slash = path.rfind('/');
+			AddDrive(drives, path, path.substr(slash + 1));
+		}
+		fclose(f);
+	}
+#endif
+	ValueList result;
+	for (size_t k = 0; k < drives.size(); k++) {
+		ValueDict d;
+		d.SetValue("path", String(drives[k].first.c_str()));
+		d.SetValue("name", String(drives[k].second.c_str()));
+		result.Add(DynamicMap(d));
+	}
+	return IntrinsicResult(DynamicList(result));
+}
+
 static IntrinsicResult intrinsic_trustedClearDroppedFiles(Context context, IntrinsicResult partialResult) {
 	if (!RequireTrusted(context, "env.clearDroppedFiles")) return IntrinsicResult::Null;
 	return intrinsic_clearDroppedFiles(context, partialResult);
@@ -718,6 +816,12 @@ void AddTrustedFileFunctions(ValueDict& env) {
 	env.SetValue(Value("diskActivity"), WithNote(i,
 		"What /usr or /usr2 has done since last asked: \"write\", \"read\", or \"\".  "
 		"Asking clears it.  Only the trusted interpreter has this"));
+
+	i = Intrinsic::Create("");
+	i.set_Code(&intrinsic_trustedDrives);
+	env.SetValue(Value("drives"), WithNote(i,
+		"The drives a file browser should offer, as a list of {path, name} maps, "
+		"the system disk first.  Only the trusted interpreter has this"));
 
 	i = Intrinsic::Create("");
 	i.set_Code(&intrinsic_trustedClearDroppedFiles);
