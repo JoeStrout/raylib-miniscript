@@ -2,7 +2,7 @@
 //  MoreIntrinsics.cpp
 //  raylib-miniscript
 //
-//  Additional intrinsics (import, exit, env, shellArgs) for the MiniScript environment.
+//  Additional intrinsics (import, exit, env, shellArgs, date/time) for the MiniScript environment.
 //
 
 #include "MoreIntrinsics.h"
@@ -13,6 +13,7 @@
 #include "macros.h"
 #include "loadfile.h"
 #include "InterpModule.h"
+#include "ShellIntrinsics.g.h"
 #include <map>
 #include <set>
 #include <string>
@@ -974,6 +975,9 @@ void AddMoreIntrinsics() {
 	shellArgsFunc.set_Code(&intrinsic_shellArgs);
 	SetNote(shellArgsFunc,
 		"Get a list of the script path and the command-line arguments following it");
+
+	// Date/time conversion (_dateVal, _dateStr), used by lib/dateTime.ms
+	ShellIntrinsics::InitDateIntrinsics();
 
 	// Load and run a MiniScript file in the current interpreter context
 	Intrinsic runFunc = Intrinsic::Create("run");
