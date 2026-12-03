@@ -101,5 +101,7 @@ MiniScript passes arguments by position, so these renames only affect the docs:
   the raylib commit it built from in `build/raylib-commit.txt` or
   `build-web/raylib-commit.txt`. Previously both scripts could keep linking a
   stale library.
+  (Since replaced: CMake now compiles raylib into each build folder and
+  tracks its sources directly; see `notes/BUILDING.md`.)
 - macOS now also links `-framework QuartzCore`, which raylib 6.2's GLFW needs.
 - The host callback for `SetSaveFileDataCallback` now takes `const void*` data.

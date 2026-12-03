@@ -1,7 +1,7 @@
 // Smoke test for the `run` intrinsic (MS2-TODO item 2).
 // Chaining to another script must (a) preserve the globals of this script, and
 // (b) stop this script -- nothing after the `run` line should execute.
-// Run with:  build/raylib-miniscript assets/run_smoke.ms
+// Run with:  build/mac-arm64/raylib-miniscript assets/run_smoke.ms
 // Expect a series of "ok:" lines and no "FAIL"/"ERROR" lines.
 
 counter = 1

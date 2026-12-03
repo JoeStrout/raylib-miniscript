@@ -527,7 +527,7 @@ int main(int argc, char *argv[]) {
 #endif
 
 	// With no script argument, run assets/main.ms -- from the working directory
-	// if it's there (the development case: `./build/raylib-miniscript` run from
+	// if it's there (the development case: `./build/mac-arm64/raylib-miniscript` run from
 	// a repo whose assets/ are live, not the post-build copy), otherwise from
 	// beside the executable.  That second path is what a packaged app needs: its
 	// payload ships next to the binary, and launched from the Finder or a

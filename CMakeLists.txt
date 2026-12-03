@@ -1,8 +1,7 @@
 cmake_minimum_required(VERSION 3.12)
 
 # Oldest macOS the desktop build supports. Must be set before project().
-# scripts/build-desktop.sh reads this line and builds raylib with the same
-# target, so keep it in this form. Override with -DCMAKE_OSX_DEPLOYMENT_TARGET=...
+# Override with -DCMAKE_OSX_DEPLOYMENT_TARGET=...
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.6" CACHE STRING "Minimum macOS version to target")
 
 project(raylib-miniscript VERSION 0.1.0 LANGUAGES C CXX)
@@ -10,9 +9,13 @@ project(raylib-miniscript VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Emit build/compile_commands.json, which clangd (and other LSP/tooling) reads
-# to learn the include paths and defines for each source file. The repo root
-# has a symlink pointing at the desktop build's copy.
+# Build folders are build/<os>-<arch> (build/mac-arm64, build/windows-x86_64,
+# build/linux-x86_64, ...) and build/web.  Each compiles its own copy of raylib
+# (cmake/raylib.cmake), so they never conflict.  See notes/BUILDING.md.
+
+# Emit compile_commands.json in the build folder, which clangd (and other
+# LSP/tooling) reads to learn the include paths and defines for each source
+# file. The repo root has a symlink pointing at the desktop build's copy.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # MiniScript 2 source files.
@@ -84,6 +87,10 @@ add_executable(raylib-miniscript
     ${MINISCRIPT_SOURCES}
 )
 
+# raylib, compiled into this build directory (target `raylib`).
+include(${CMAKE_SOURCE_DIR}/cmake/raylib.cmake)
+target_link_libraries(raylib-miniscript raylib)
+
 # The Interp class (child interpreters; see notes/HOSTING_MS.md).  On by
 # default: Mini Micro 2 is meant to be this stock binary plus a tree of
 # MiniScript, and its shell cannot exist without Interp.  Turn it off for a
@@ -102,7 +109,7 @@ target_include_directories(raylib-miniscript PRIVATE
 )
 
 if(EMSCRIPTEN)
-    # On web, build-web/assets is a symlink to assets/, so the page always
+    # On web, build/web/assets is a symlink to assets/, so the page always
     # serves the live files: edit, then reload, with no rebuild.  (A local
     # server follows the link; to upload the loose files, copy with cp -RL or
     # rsync -L, or use a file package -- see package-web.sh.)  A real directory
@@ -117,7 +124,7 @@ if(EMSCRIPTEN)
 else()
     # Copy assets to the build directory.  This is its own target, with no
     # outputs, so it runs on every build -- not only when the binary relinks, as
-    # a POST_BUILD step would -- and build/assets never lags behind edits to
+    # a POST_BUILD step would -- and the build folder's assets/ never lags behind edits to
     # assets/.
     add_custom_target(copy_assets ALL
         COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -132,14 +139,6 @@ if(EMSCRIPTEN)
     #---------------------------------------------------------------------------
     # Web build (Emscripten)
     #---------------------------------------------------------------------------
-    set(RAYLIB_WEB_LIB ${CMAKE_SOURCE_DIR}/raylib/src/libraylib.web.a)
-
-    if(NOT EXISTS ${RAYLIB_WEB_LIB})
-        message(FATAL_ERROR "Raylib web library not found at ${RAYLIB_WEB_LIB}. Please build raylib for web first.")
-    endif()
-
-    target_include_directories(raylib-miniscript PRIVATE ${CMAKE_SOURCE_DIR}/raylib/src)
-
     # -O2, and no -fexceptions: with it, Emscripten implements C++ exceptions
     # in JavaScript, wrapping every call that might throw -- the dominant cost
     # of running a bytecode VM.  (-fwasm-exceptions would avoid that, but
@@ -153,7 +152,7 @@ if(EMSCRIPTEN)
 
     target_link_options(raylib-miniscript PRIVATE
         -sUSE_GLFW=3
-        # raylib is built for GRAPHICS_API_OPENGL_ES3 (see build-web.sh)
+        # raylib is built for GRAPHICS_API_OPENGL_ES3 (see cmake/raylib.cmake)
         -sUSE_WEBGL2=1
         -sMIN_WEBGL_VERSION=2
         -sASYNCIFY
@@ -170,8 +169,6 @@ if(EMSCRIPTEN)
         -sEXPORTED_FUNCTIONS=['_main','_malloc']
         --pre-js ${CMAKE_SOURCE_DIR}/web/prevent-defaults.js
     )
-
-    target_link_libraries(raylib-miniscript ${RAYLIB_WEB_LIB})
 
     set_target_properties(raylib-miniscript PROPERTIES SUFFIX ".html")
 
@@ -213,27 +210,6 @@ else()
         -fexceptions
     )
 
-    # Find raylib - try the symlinked source first, then system install
-    set(RAYLIB_LIB_PATH ${CMAKE_SOURCE_DIR}/raylib/src/libraylib.a)
-
-    if(EXISTS ${RAYLIB_LIB_PATH})
-        # Use locally built raylib (library + headers from same source)
-        target_include_directories(raylib-miniscript PRIVATE ${CMAKE_SOURCE_DIR}/raylib/src)
-        target_link_libraries(raylib-miniscript ${RAYLIB_LIB_PATH})
-        message(STATUS "Using local raylib: ${RAYLIB_LIB_PATH}")
-    else()
-        # Try find_package as fallback (uses system headers + library)
-        find_package(raylib QUIET)
-        if(raylib_FOUND)
-            target_link_libraries(raylib-miniscript raylib)
-            message(STATUS "Using system raylib")
-        else()
-            message(FATAL_ERROR "raylib not found. Either:\n"
-                "  1. Build raylib for desktop: cd raylib/src && make\n"
-                "  2. Install raylib system-wide")
-        endif()
-    endif()
-
     # Platform-specific libraries
     if(APPLE)
         target_link_libraries(raylib-miniscript
@@ -245,6 +221,19 @@ else()
         # libcurl is a macOS system library — no download, zero binary bloat.
         find_package(CURL REQUIRED)
         target_link_libraries(raylib-miniscript CURL::libcurl)
+    elseif(UNIX AND CMAKE_CROSSCOMPILING)
+        # Cross-compiled with zig (see notes/BUILDING.md).  X11 and curl come
+        # from ZIG_SYSROOT; curl links against a stub (see make-linux-sysroot.sh)
+        # so the binary works with any distribution's libcurl.so.4.  No GL: GLFW
+        # loads libGL at run time.
+        target_link_libraries(raylib-miniscript
+            curl
+            X11
+            m
+            pthread
+            dl
+            rt
+        )
     elseif(UNIX)
         find_package(CURL REQUIRED)
         target_link_libraries(raylib-miniscript
@@ -272,7 +261,7 @@ else()
     # fs_tests - tests for the virtual file system layer (src/FileSystem.cpp)
     #
     # Not part of the default build; build it explicitly:
-    #   cmake --build build --target fs_tests && ./build/fs_tests
+    #   cmake --build build/mac-arm64 --target fs_tests && ./build/mac-arm64/fs_tests
     # It links raylib because RawData.cpp (which owns BinaryData) includes
     # RaylibTypes.h, and because it tests the host's raylib LoadFileData /
     # LoadFileText callbacks (loadfile.cpp); FileSystem.cpp itself has no
@@ -295,16 +284,10 @@ else()
         ${MS2_DIR}/cpp/core
         ${MS2_DIR}/cpp
         ${MS2_DIR}/generated
-        ${CMAKE_SOURCE_DIR}/raylib/src
     )
 
     target_compile_options(fs_tests PRIVATE -O0 -g -Wall -DPLATFORM_DESKTOP -fexceptions)
-
-    if(EXISTS ${RAYLIB_LIB_PATH})
-        target_link_libraries(fs_tests ${RAYLIB_LIB_PATH})
-    else()
-        target_link_libraries(fs_tests raylib)
-    endif()
+    target_link_libraries(fs_tests raylib)
 
     if(APPLE)
         target_link_libraries(fs_tests
@@ -324,7 +307,7 @@ else()
     # globals, shared library code) plus src/InterpModule.cpp, which depends on
     # nothing but MiniScript and src/Sandbox.cpp -- so this needs no raylib.
     #
-    #   cmake --build build --target interp_tests && ./build/interp_tests
+    #   cmake --build build/mac-arm64 --target interp_tests && ./build/mac-arm64/interp_tests
     #---------------------------------------------------------------------------
     add_executable(interp_tests EXCLUDE_FROM_ALL
         tests/interp_tests.cpp
@@ -348,7 +331,7 @@ else()
     #
     # Needs only the MiniScript runtime.
     #
-    #   cmake --build build --target plugin_events_tests && ./build/plugin_events_tests
+    #   cmake --build build/mac-arm64 --target plugin_events_tests && ./build/mac-arm64/plugin_events_tests
     #---------------------------------------------------------------------------
     add_executable(plugin_events_tests EXCLUDE_FROM_ALL
         tests/plugin_events_tests.cpp
@@ -373,7 +356,7 @@ else()
     # main.cpp, so it takes its include paths, defines and libraries from the
     # raylib-miniscript target rather than repeating them.  No window is opened.
     #
-    #   cmake --build build --target handle_tests && ./build/handle_tests
+    #   cmake --build build/mac-arm64 --target handle_tests && ./build/mac-arm64/handle_tests
     #---------------------------------------------------------------------------
     set(HANDLE_TEST_APP_SOURCES ${APP_SOURCES})
     list(REMOVE_ITEM HANDLE_TEST_APP_SOURCES src/main.cpp)
@@ -402,7 +385,7 @@ else()
     # mountBytes) and that nobody else gets it.  Built like handle_tests; no
     # window.  The Interp-side rules are in interp_tests.
     #
-    #   cmake --build build --target trusted_tests && ./build/trusted_tests
+    #   cmake --build build/mac-arm64 --target trusted_tests && ./build/mac-arm64/trusted_tests
     #---------------------------------------------------------------------------
     add_executable(trusted_tests EXCLUDE_FROM_ALL
         tests/trusted_tests.cpp
@@ -428,7 +411,7 @@ else()
     # Built like handle_tests (the whole app minus main.cpp, no window); each
     # test runs in a forked child so a crash fails only that test.
     #
-    #   cmake --build build --target known_issues_tests && ./build/known_issues_tests
+    #   cmake --build build/mac-arm64 --target known_issues_tests && ./build/mac-arm64/known_issues_tests
     #---------------------------------------------------------------------------
     add_executable(known_issues_tests EXCLUDE_FROM_ALL
         tests/known_issues_tests.cpp

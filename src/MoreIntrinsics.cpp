@@ -23,10 +23,13 @@
 #include <emscripten/fetch.h>
 #else
 #include <cstdlib>
+#ifndef _WIN32
 extern "C" {
 	// list of environment variables provided by C standard library:
 	extern char **environ;
 }
+#endif
+// (On Windows, <cstdlib> declares environ itself, as a macro.)
 #endif
 
 // Host (malloc) heap introspection, for leak diagnostics.  Every platform we

@@ -9,7 +9,7 @@
 #
 # Usage: scripts/package-web.sh [assets-dir] [output-dir]
 #   assets-dir   folder to package; it appears to the game as assets/ (default: assets)
-#   output-dir   where to write the package; normally your web build (default: build-web)
+#   output-dir   where to write the package; normally your web build (default: build/web)
 #
 # If output-dir holds the engine page (raylib-miniscript.html), the loader's
 # <script> tag is added to it.  Run this again after every web build, since
@@ -23,7 +23,7 @@ NC='\033[0m'
 cd "$(dirname "$0")/.."
 
 ASSETS_DIR="${1:-assets}"
-OUT_DIR="${2:-build-web}"
+OUT_DIR="${2:-build/web}"
 PAGE="$OUT_DIR/raylib-miniscript.html"
 
 if [ ! -d "$ASSETS_DIR" ]; then

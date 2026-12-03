@@ -339,7 +339,7 @@ rather than working around them in the host.  What is left:
 ## Implementation order
 
 1. **Done** — the seeding spike, in `tests/interp_tests.cpp`
-   (`cmake --build build --target interp_tests && ./build/interp_tests`).
+   (`cmake --build build/mac-arm64 --target interp_tests && ./build/mac-arm64/interp_tests`).
    The design holds; `seedGlobals` and `readGlobal` there are the prototypes of
    `p.setGlobals` and `p.getGlobal`.
 2. **Done** — `src/InterpModule.{h,cpp}`, the class behind

@@ -18,8 +18,8 @@
 //
 //  It uses Images, which need neither a window nor an audio device.
 //
-//  Build:  cmake --build build --target handle_tests
-//  Run:    ./build/handle_tests
+//  Build:  cmake --build build/mac-arm64 --target handle_tests
+//  Run:    ./build/mac-arm64/handle_tests
 //
 
 #include "miniscript.h"

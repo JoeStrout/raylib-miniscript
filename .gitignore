@@ -1,6 +1,5 @@
 # Build outputs
 build/
-build-web/
 dist/
 *.o
 *.a
@@ -31,6 +30,6 @@ MiniScript2
 raygui
 emsdk
 
-# clangd (symlink to build/compile_commands.json)
+# clangd (symlink to build/mac-arm64/compile_commands.json, or similar)
 compile_commands.json
 .cache/

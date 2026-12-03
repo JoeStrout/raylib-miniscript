@@ -22,10 +22,12 @@ cd ../raylib-miniscript
 ```
 ln -s ../miniscript2 MiniScript2
 ```
-6. Build raylib-miniscript with `scripts/build-desktop.sh` (this will also build raylib if needed).
-7. Run with `build/raylib-miniscript`.  This will look for `assets/main.ms`, unless you specify some other script file for it to launch.
+6. Build raylib-miniscript with `scripts/build-desktop.sh` (raylib is compiled as part of the build).
+7. Run with `build/mac-arm64/raylib-miniscript` (the folder is named for your OS and CPU: `build/linux-x86_64` on a typical Linux PC, for example).  This will look for `assets/main.ms`, unless you specify some other script file for it to launch.
 
-For the web build, install [Emscripten](https://emscripten.org/) and run `scripts/build-web.sh` instead; output goes to `build-web/`.
+For the web build, install [Emscripten](https://emscripten.org/) and run `scripts/build-web.sh` instead; output goes to `build/web/`.
+
+To make Windows and Linux executables from a Mac, install [Zig](https://ziglang.org/) (`brew install zig`) and run `scripts/build-cross.sh all`.  See [notes/BUILDING.md](notes/BUILDING.md) for both kinds of build, the toolchains they need, and where each puts its output.
 
 When run with no script argument, it looks for `assets/main.ms` in the current working directory first, and failing that, next to the executable itself.  The second case is what lets a packaged app (where the payload ships beside the binary) work when launched from the Finder or a desktop shortcut, since the working directory is then something unrelated.
 
@@ -34,7 +36,7 @@ When run with no script argument, it looks for `assets/main.ms` in the current w
 To find out where a script spends its time, run it with `--profile` and a name for the results:
 
 ```
-build/raylib-miniscript --profile myprofile path/to/game.ms
+build/mac-arm64/raylib-miniscript --profile myprofile path/to/game.ms
 ```
 
 Play as usual, then close the window, let the script end, or press Ctrl-C. Three files are written, relative to the folder you launched from (even if the script changes its working directory):
@@ -57,14 +59,14 @@ The profiler samples: it runs the script a few hundred instructions at a time an
 raylib-miniscript comes with a profile viewer written in MiniScript:
 
 ```
-build/raylib-miniscript tools/profview.ms myprofile.speedscope.json
+build/mac-arm64/raylib-miniscript tools/profview.ms myprofile.speedscope.json
 ```
 
 It shows a flame graph above a table of functions. Each bar in the flame graph is a function, as wide as its share of the time, with the functions it called beneath it; MiniScript functions are warm colors, timed raylib calls blue and garbage collection green. Hover over a bar for its file, line and times. Click a bar to zoom in, and right-click, Escape or Backspace to zoom back out (Home goes all the way out). Click a table row to light that function up wherever it appears, and click a column heading to sort by self or total time. Tab switches between the *By function* and *By line* views, and the mouse wheel scrolls whichever panel it is over.
 
 ## Web build
 
-`scripts/build-web.sh` builds `build-web/raylib-miniscript.{html,js,wasm}` (needs Emscripten).  The page loads `assets/main.ms` and every other file the game reads (images, sounds, shaders, imported modules) with `fetch()`, one request each.
+`scripts/build-web.sh` builds `build/web/raylib-miniscript.{html,js,wasm}` (needs Emscripten).  The page loads `assets/main.ms` and every other file the game reads (images, sounds, shaders, imported modules) with `fetch()`, one request each.
 
 For a game with many files, you can instead bundle them into an Emscripten **file package**: one `game.data` file the page downloads in a single request and unpacks into memory before the engine starts.  After a web build, run
 
@@ -72,7 +74,7 @@ For a game with many files, you can instead bundle them into an Emscripten **fil
 scripts/package-web.sh
 ```
 
-which packages `assets/` into `build-web/game.data` (plus its loader, `game.data.js`) and adds the loader to `build-web/raylib-miniscript.html`.  Run it again after each web build, since the build rewrites the page.  With a package loaded, *every* file comes from the package, and a file that isn't in it is simply not found.  See [Publishing to the Web](https://github.com/JoeStrout/raylib-miniscript/wiki/Publishing-to-the-Web) in the wiki for the details, and for when to use a package.
+which packages `assets/` into `build/web/game.data` (plus its loader, `game.data.js`) and adds the loader to `build/web/raylib-miniscript.html`.  Run it again after each web build, since the build rewrites the page.  With a package loaded, *every* file comes from the package, and a file that isn't in it is simply not found.  See [Publishing to the Web](https://github.com/JoeStrout/raylib-miniscript/wiki/Publishing-to-the-Web) in the wiki for the details, and for when to use a package.
 
 ### Updating the live demo
 
@@ -96,6 +98,6 @@ Native raylib objects (images, textures, fonts, sounds, models, and so on) are e
 
 Headless C++ tests live in `tests/`.  They are not built by `scripts/build-desktop.sh`; build and run them via CMake, e.g.:
 ```
-cmake --build build --target handle_tests interp_tests fs_tests
-./build/handle_tests
+cmake --build build/mac-arm64 --target handle_tests interp_tests fs_tests
+./build/mac-arm64/handle_tests
 ```

@@ -23,11 +23,11 @@ echo -e "${YELLOW}Refreshing $DOCS/...${NC}"
 rm -rf "$DOCS"
 mkdir -p "$DOCS"
 for f in index.html raylib-miniscript.html raylib-miniscript.js raylib-miniscript.wasm; do
-    if [ ! -f "build-web/$f" ]; then
-        echo -e "${RED}Error: build-web/$f is missing.${NC}"
+    if [ ! -f "build/web/$f" ]; then
+        echo -e "${RED}Error: build/web/$f is missing.${NC}"
         exit 1
     fi
-    cp "build-web/$f" "$DOCS/"
+    cp "build/web/$f" "$DOCS/"
 done
 
 # Bundle assets into game.data (and add its loader to the page), so the demo

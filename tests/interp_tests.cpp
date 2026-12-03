@@ -16,8 +16,8 @@
 //  runtime directly to find out whether the design holds up, and it stays
 //  afterwards as the regression test for the module built on top of it.
 //
-//  Build:  cmake --build build --target interp_tests
-//  Run:    ./build/interp_tests
+//  Build:  cmake --build build/mac-arm64 --target interp_tests
+//  Run:    ./build/mac-arm64/interp_tests
 //
 
 #include "miniscript.h"

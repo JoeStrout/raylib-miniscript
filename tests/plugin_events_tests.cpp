@@ -5,8 +5,8 @@
 //  Tests for src/PluginEvents.h: the thread-safe event queue, draining it into a
 //  MiniScript list, and PluginRooted.
 //
-//  Build:  cmake --build build --target plugin_events_tests
-//  Run:    ./build/plugin_events_tests
+//  Build:  cmake --build build/mac-arm64 --target plugin_events_tests
+//  Run:    ./build/mac-arm64/plugin_events_tests
 //
 
 #include "miniscript.h"

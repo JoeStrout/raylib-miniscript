@@ -73,7 +73,7 @@ cmake -S . -B build -DMS_EXTRA_PLUGIN_DIRS=plugins/examples
 
 `examples/quadtree/plugin.cpp` is a complete small plugin (a point quadtree, kept in a GC handle),
 and `examples/quadtree/test.ms` is its test script
-(`./build/raylib-miniscript plugins/examples/quadtree/test.ms`).
+(`./build/mac-arm64/raylib-miniscript plugins/examples/quadtree/test.ms`).
 
 ## plugin.cmake
 
@@ -203,7 +203,7 @@ Purpose, and gen_doc.ms reports it as having no note.
 
 The generated table sits between `<!-- BEGIN GENERATED API -->` and `<!-- END GENERATED API -->`
 markers.  Write your own notes (setup, caveats, examples) anywhere outside them: reruns replace
-only what is between the markers.  Run it from the repo root: `./build/raylib-miniscript scripts/gen_doc.ms`.
+only what is between the markers.  Run it from the repo root: `./build/mac-arm64/raylib-miniscript scripts/gen_doc.ms`.
 
 ## Guidance
 

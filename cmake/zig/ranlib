@@ -1,0 +1,6 @@
+#!/bin/sh
+# CMake wants a single program for ranlib; zig provides one as a subcommand.
+# Used by cmake/zig-toolchain.cmake.  ZIG (set by scripts/build-cross.sh) wins;
+# else zig on PATH; else Homebrew's.
+ZIG="${ZIG:-$(command -v zig || echo /opt/homebrew/bin/zig)}"
+exec "$ZIG" ranlib "$@"

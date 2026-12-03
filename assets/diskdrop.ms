@@ -18,7 +18,7 @@
 // drag comes from another application, so this window has received no key
 // events and file.dropPosition is the only context a drop actually carries.
 //
-// Run:  ./build/raylib-miniscript assets/diskdrop.ms
+// Run:  ./build/mac-arm64/raylib-miniscript assets/diskdrop.ms
 
 windowWidth = 800
 windowHeight = 480

@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Build script for raylib-miniscript (web/Emscripten)
+# Build script for raylib-miniscript (web/Emscripten).  Output goes to build/web.
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -13,8 +13,8 @@ NC='\033[0m'
 cd -P "$(dirname "$0")/.."
 
 if [ "$1" == "clean" ]; then
-    echo -e "${YELLOW}Cleaning build-web directory...${NC}"
-    rm -rf build-web
+    echo -e "${YELLOW}Cleaning build/web...${NC}"
+    rm -rf build/web
     echo -e "${GREEN}Build directory cleaned!${NC}"
 fi
 
@@ -65,44 +65,15 @@ if ! command -v emcmake &> /dev/null; then
     fi
 fi
 
-# Build the raylib web library if it is missing or was built from a different
-# raylib commit (e.g. after moving the submodule to a new release) or for a
-# different graphics API. The stamp file records which commit and API the
-# current libraylib.web.a came from.  We use OpenGL ES 3 (WebGL2), whose GLSL
-# ES 3.00 is close enough to desktop GLSL 3.30 that one shader source can serve
-# both (see AdaptShaderCode in src/RCore.cpp).  Keep this in sync with the
-# WebGL link options in CMakeLists.txt.
-RAYLIB_GRAPHICS="GRAPHICS_API_OPENGL_ES3"
-RAYLIB_LIB="raylib/src/libraylib.web.a"
-# raylib leaves JPG (and TGA) loading off by default; file.loadImage needs JPG.
-RAYLIB_CFLAGS="-DSUPPORT_FILEFORMAT_JPG=1"
-RAYLIB_COMMIT="$(git -C raylib rev-parse HEAD 2>/dev/null) $RAYLIB_GRAPHICS cflags=$RAYLIB_CFLAGS"
-RAYLIB_STAMP="build-web/raylib-commit.txt"
-if [ ! -f "$RAYLIB_LIB" ] || [ "$(cat "$RAYLIB_STAMP" 2>/dev/null)" != "$RAYLIB_COMMIT" ]; then
-    echo -e "${YELLOW}Raylib web library missing or out of date; building raylib for web...${NC}"
-    # Desktop and web builds share the raylib/src object directory, and their
-    # .o files are not interchangeable. Remove any stray objects before building
-    # (forcing a fresh web compile) and again afterward (so a later desktop build
-    # can't pick up these web objects). We don't expect raylib sources to change
-    # often, so the cost of a full rebuild is worth avoiding a bad link.
-    rm -f raylib/src/*.o
-    make -C raylib/src PLATFORM=PLATFORM_WEB GRAPHICS=$RAYLIB_GRAPHICS CUSTOM_CFLAGS="$RAYLIB_CFLAGS"
-    rc=$?
-    rm -f raylib/src/*.o
-    if [ $rc -ne 0 ] || [ ! -f "$RAYLIB_LIB" ]; then
-        echo -e "${RED}Failed to build raylib for web!${NC}"
-        exit 1
-    fi
-    mkdir -p build-web
-    echo "$RAYLIB_COMMIT" > "$RAYLIB_STAMP"
-    echo -e "${GREEN}Raylib web library built!${NC}"
-fi
+# raylib is compiled by CMake into build/web along with everything else (see
+# cmake/raylib.cmake, which also picks the graphics API), so there is no
+# separate raylib step.
 
-mkdir -p build-web
-cd build-web
+mkdir -p build/web
+cd build/web
 
 echo -e "${YELLOW}Configuring with CMake...${NC}"
-emcmake cmake .. -DCMAKE_BUILD_TYPE=Release
+emcmake cmake ../.. -DCMAKE_BUILD_TYPE=Release
 
 if [ $? -ne 0 ]; then
     echo -e "${RED}CMake configuration failed!${NC}"
@@ -121,10 +92,10 @@ if [ $? -eq 0 ]; then
         echo -e "${YELLOW}Removed the old file package (game.data); run scripts/package-web.sh to make a fresh one.${NC}"
     fi
     echo -e "${GREEN}Build successful!${NC}"
-    echo "Generated files in build-web/:"
+    echo "Generated files in build/web/:"
     ls -lh raylib-miniscript.html raylib-miniscript.js raylib-miniscript.wasm 2>/dev/null || echo "  (output files)"
     echo ""
-    echo "To run: cd build-web && python3 -m http.server 8000"
+    echo "To run: cd build/web && python3 -m http.server 8000"
     echo "Then open: http://localhost:8000"
 else
     echo -e "${RED}Build failed!${NC}"

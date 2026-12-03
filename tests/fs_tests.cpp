@@ -9,8 +9,8 @@
 //  cases that matter most are the path-translation ones: each of them is an
 //  escape that has bitten somebody's sandbox before.
 //
-//  Build:  cmake --build build --target fs_tests
-//  Run:    ./build/fs_tests
+//  Build:  cmake --build build/mac-arm64 --target fs_tests
+//  Run:    ./build/mac-arm64/fs_tests
 //
 
 #include "FileSystem.h"

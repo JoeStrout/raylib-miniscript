@@ -1,6 +1,10 @@
 #!/bin/bash
 
-# Build script for raylib-miniscript (desktop)
+# Build script for raylib-miniscript (desktop, for this machine; see notes/BUILDING.md).
+# Output goes to build/<os>-<arch>, e.g. build/mac-arm64 or build/linux-x86_64.
+# For Windows/Linux executables from a Mac, see scripts/build-cross.sh.
+#
+# Usage: scripts/build-desktop.sh [clean]
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -12,13 +16,27 @@ NC='\033[0m'
 # would change the flags and force a full rebuild.
 cd -P "$(dirname "$0")/.."
 
+# This machine's build folder: build/<os>-<arch>, named as in build-cross.sh.
+case "$(uname -s)" in
+    Darwin) OS=mac ;;
+    Linux) OS=linux ;;
+    MINGW*|MSYS*|CYGWIN*) OS=windows ;;
+    *) OS=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
+esac
+case "$(uname -m)" in
+    arm64|aarch64) ARCH=arm64 ;;
+    x86_64|amd64) ARCH=x86_64 ;;
+    *) ARCH=$(uname -m) ;;
+esac
+BUILD_DIR="build/$OS-$ARCH"
+
 if [ "$1" == "clean" ]; then
-    echo -e "${YELLOW}Cleaning build directory...${NC}"
-    rm -rf build
+    echo -e "${YELLOW}Cleaning $BUILD_DIR...${NC}"
+    rm -rf "$BUILD_DIR"
     echo -e "${GREEN}Build directory cleaned!${NC}"
 fi
 
-echo "Building raylib-miniscript (desktop)..."
+echo "Building raylib-miniscript (desktop) in $BUILD_DIR..."
 
 # Check for symlinks
 if [ ! -e "MiniScript2" ]; then
@@ -45,52 +63,11 @@ if [ ! -e "raylib/src" ]; then
     fi
 fi
 
-# On macOS, build raylib for the same minimum macOS version as the main build
-# (CMAKE_OSX_DEPLOYMENT_TARGET in CMakeLists.txt). Clang reads
-# MACOSX_DEPLOYMENT_TARGET from the environment; raylib's Makefile doesn't set one,
-# so without this it targets whatever macOS is building it.
-if [ "$(uname)" = "Darwin" ]; then
-    MACOS_MIN=$(sed -n 's/^set(CMAKE_OSX_DEPLOYMENT_TARGET "\([0-9.]*\)".*/\1/p' CMakeLists.txt)
-    if [ -z "$MACOS_MIN" ]; then
-        echo -e "${RED}Couldn't read CMAKE_OSX_DEPLOYMENT_TARGET from CMakeLists.txt!${NC}"
-        exit 1
-    fi
-    export MACOSX_DEPLOYMENT_TARGET="$MACOS_MIN"
-fi
-
-# Rebuild raylib if the library is missing or was built from a different raylib
-# commit (e.g. after moving the submodule to a new release) or for a different
-# macOS deployment target or with different flags. The stamp file records all
-# three for the current libraylib.a.
-# raylib leaves JPG (and TGA) loading off by default; file.loadImage needs JPG.
-RAYLIB_CFLAGS="-DSUPPORT_FILEFORMAT_JPG=1"
-RAYLIB_COMMIT="$(git -C raylib rev-parse HEAD 2>/dev/null) macos=${MACOSX_DEPLOYMENT_TARGET:-none} cflags=$RAYLIB_CFLAGS"
-RAYLIB_STAMP="build/raylib-commit.txt"
-if [ ! -f "raylib/src/libraylib.a" ] || [ "$(cat "$RAYLIB_STAMP" 2>/dev/null)" != "$RAYLIB_COMMIT" ]; then
-    echo -e "${YELLOW}Building raylib...${NC}"
-    # Desktop and web builds share the raylib/src object directory, and their
-    # .o files are not interchangeable. Remove any stray objects before building
-    # (forcing a fresh desktop compile) and again afterward (so a later web build
-    # can't pick up these desktop objects). We only delete the .o files here, not
-    # the resulting libraylib.a. We don't expect raylib sources to change often,
-    # so the cost of a full rebuild is worth avoiding a bad link.
-    rm -f raylib/src/*.o
-    make -C raylib/src CUSTOM_CFLAGS="$RAYLIB_CFLAGS"
-    rc=$?
-    rm -f raylib/src/*.o
-    if [ $rc -ne 0 ]; then
-        echo -e "${RED}Failed to build raylib!${NC}"
-        exit 1
-    fi
-    mkdir -p build
-    echo "$RAYLIB_COMMIT" > "$RAYLIB_STAMP"
-fi
-
-mkdir -p build
-cd build
+# raylib is compiled by CMake into $BUILD_DIR along with everything else (see
+# cmake/raylib.cmake), so there is no separate raylib step.
 
 echo -e "${YELLOW}Configuring with CMake...${NC}"
-cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
 
 if [ $? -ne 0 ]; then
     echo -e "${RED}CMake configuration failed!${NC}"
@@ -98,11 +75,11 @@ if [ $? -ne 0 ]; then
 fi
 
 echo -e "${YELLOW}Building...${NC}"
-cmake --build . --config Release
+cmake --build "$BUILD_DIR" --config Release
 
 if [ $? -eq 0 ]; then
     echo -e "${GREEN}Build successful!${NC}"
-    echo "Run: ./build/raylib-miniscript [script.ms]"
+    echo "Run: ./$BUILD_DIR/raylib-miniscript [script.ms]"
     echo "Default script: assets/main.ms"
 else
     echo -e "${RED}Build failed!${NC}"

@@ -1,5 +1,5 @@
 // quadtree plugin -- tests.  Run from the repo root:
-//   ./build/raylib-miniscript plugins/examples/quadtree/test.ms
+//   ./build/mac-arm64/raylib-miniscript plugins/examples/quadtree/test.ms
 // Prints a line per check and a summary; no window needed.
 
 failures = 0

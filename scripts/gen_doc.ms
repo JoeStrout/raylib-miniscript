@@ -1,7 +1,7 @@
 #!/usr/bin/env miniscript
 
 // This script generates API_DOC.md by crawling the source files.  Run it from
-// the repo root:  ./build/raylib-miniscript scripts/gen_doc.ms
+// the repo root:  ./build/mac-arm64/raylib-miniscript scripts/gen_doc.ms
 //
 // Each entry's "Purpose" text is the binding's description: the note in its
 // WithNote(...) call (SetNote(...) for a global), which is also what `info`
