@@ -260,9 +260,13 @@ and Soda behave as before.
    adds `file.loadImage` and friends.
 
    Left unfrozen, deliberately: `Matrix` and `RawData`, which `/sys/lib` extends
-   after the latch (`matrixUtil.ms`), and `env`, which is data.  Trusted code
-   must therefore never call a method through those classes, or a function
-   found in `env`.
+   after the latch (`matrixUtil.ms`), the raylib struct classes, and `env`,
+   which is data.  That is safe for the classes because every program has its
+   own copy (`src/HostMap.h`): a program that changes its `RawData` changes
+   only its own, and a `RawData` the trusted interpreter makes looks its
+   methods up in the trusted interpreter's copy.  So trusted code may call
+   methods on objects it made itself -- never on one another VM handed it, and
+   never a function found in `env`.
 
    Freezing a map does not freeze the closures in it.  A script function stored
    in `file` before the latch still reads its `outer` scope, which may be a
@@ -580,7 +584,8 @@ whenever a trusted interpreter exists, modal or not.
   key a press of Esc in the dialog also asks the program to quit.  A host that
   uses Esc in its dialog should `SetExitKey 0` before the latch.
 - The confused-deputy rules for trusted code itself still apply: call
-  intrinsics only, never methods through `Matrix` or `RawData` (unfrozen) or a
+  intrinsics, its own code, and methods of objects it made itself (each
+  program has its own `RawData` and `Matrix` classes; see step 1), never a
   script function stored in a host map before the latch; and never share an
   object with an untrusted child it is running.  The host enforces what it can
   -- frozen maps, a private `env`, string-only messages -- and these are the
@@ -964,6 +969,8 @@ defaultDisk=Mini Micro
 under `~/Documents` and mount as `/usr` on first run. It ships beside `hw/` and
 `sys/`, is read once at boot before any script runs, and is absent for stock
 raylib-miniscript and Soda — which therefore get no app identity and no disk.
+Such apps share one prefs file (under `raylib-miniscript`), so the host logs a
+warning the first time it writes preferences without an `appId`.
 (Step 7 added `usrImage` and `usr2Image`, read-only disk images shipped in the
 payload; see "Step 7 notes".)
 
@@ -974,8 +981,17 @@ the user is about to remount.
 
 `-usr <path>`, `-usr2 <path>`, and `--ignore-prefs` are parsed by `main`; the
 first argument that is not one of those is the script path, as before. Command
-line mounts are **not** written to preferences: they are a testing affordance,
-not a change to what the user chose.
+line mounts **are** written to preferences: some users (especially on Linux)
+choose their disks that way every time, and expect the choice to stick, as a
+drop does.  `--ignore-prefs` both skips reading preferences and keeps the
+command line from writing them.
+
+**`rememberDisks=0`** in `hostopts.txt` hands remembering to the application:
+the host neither restores `/usr` and `/usr2` from preferences at boot nor
+writes them on a mount or unmount.  The command line, `usrImage`/`usr2Image`
+and `defaultDisk` still apply.  Mini Micro 2 uses it because some of its disks
+(`.png` image disks, decoded by its trusted interpreter) are ones the host
+cannot mount at boot, and one place should remember all of them.
 
 **Drag and drop** turned out to be the cheapest of the three mounting routes and
 the most useful, so it landed before the picker. The host drains raylib's

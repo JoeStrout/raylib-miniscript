@@ -37,6 +37,7 @@ static Args& args() { static Args a; return a; }
 static String& defaultDiskName() { static String s; return s; }
 static String& usrImage() { static String s; return s; }
 static String& usr2Image() { static String s; return s; }
+static bool rememberDisks = true;
 static String& payloadDirStorage() { static String s; return s; }
 static std::vector<DroppedFile>& dropQueue() { static std::vector<DroppedFile> q; return q; }
 static float dropX = 0.0f;
@@ -171,6 +172,14 @@ static bool WritePrefs() {
 		Log("could not create %s; preferences not saved", dir.c_str());
 		return false;
 	}
+	// Without an appId of its own, an app's preferences are every such app's:
+	// one game's remembered disk turns up in the next.  Say so, once.
+	static bool warned = false;
+	if (!hostpaths::HasAppId() && !warned) {
+		warned = true;
+		Log("warning: no appId in hostopts.txt, so these preferences (%s) are shared"
+			" with every other app that has none", path.c_str());
+	}
 	FILE* f = fopen(path.c_str(), "w");
 	if (f == nullptr) {
 		Log("could not write %s", path.c_str());
@@ -294,10 +303,14 @@ void LoadHostOptions(const String& payloadDir) {
 	SetImageOption(opts, "usrImage", usrImage());
 	SetImageOption(opts, "usr2Image", usr2Image());
 
-	Log("host options: appId=%s defaultDisk=%s usrImage=%s usr2Image=%s",
+	std::string remember = Lookup(opts, "rememberDisks");
+	if (remember == "0" || remember == "false" || remember == "no") rememberDisks = false;
+
+	Log("host options: appId=%s defaultDisk=%s usrImage=%s usr2Image=%s%s",
 		hostpaths::AppId().c_str(), disk.empty() ? "(none)" : disk.c_str(),
 		usrImage().empty() ? "(none)" : usrImage().c_str(),
-		usr2Image().empty() ? "(none)" : usr2Image().c_str());
+		usr2Image().empty() ? "(none)" : usr2Image().c_str(),
+		rememberDisks ? "" : " rememberDisks=0");
 }
 
 //--------------------------------------------------------------------------------
@@ -357,7 +370,7 @@ bool MountHostPath(const String& mountName, const String& hostPath, bool remembe
 	// Remember the canonical path rather than the one we were handed: a relative
 	// path or one full of symlinks would not survive a change of working
 	// directory, and preferences outlive the process that wrote them.
-	if (remember) {
+	if (remember && rememberDisks) {
 		String canonical = backend->SourcePath();
 		SetPref(PrefKeyFor(mountName), canonical.empty() ? hostPath : canonical);
 	}
@@ -421,7 +434,7 @@ bool UnmountUserDisk(const String& mountName) {
 		return false;
 	}
 	bool wasMounted = fs::Unmount(mountName);
-	RemovePref(PrefKeyFor(mountName));
+	if (rememberDisks) RemovePref(PrefKeyFor(mountName));
 	if (wasMounted) Log("unmounted /%s", mountName.c_str());
 	return wasMounted;
 }
@@ -475,13 +488,17 @@ static bool MountDefaultDisk() {
 }
 
 void MountAtBoot() {
+	// A disk named on the command line is the user's choice like any other, so
+	// it is remembered -- unless this run was told to leave preferences alone.
+	const bool rememberArgs = !args().ignorePrefs;
+
 	// /usr: command line wins over preferences, which win over the default disk.
 	if (!args().usrPath.empty()) {
-		if (!MountHostPath("usr", args().usrPath, /*remember*/ false)) {
+		if (!MountHostPath("usr", args().usrPath, rememberArgs)) {
 			Log("-usr %s could not be mounted", args().usrPath.c_str());
 		}
 	} else {
-		String remembered = GetPref("usr");
+		String remembered = rememberDisks ? GetPref("usr") : String();
 		if (!remembered.empty() && !MountHostPath("usr", remembered, /*remember*/ false)) {
 			// The remembered disk is gone: an ejected volume, a deleted folder,
 			// a renamed one.  We deliberately do not create a fresh disk at that
@@ -497,9 +514,15 @@ void MountAtBoot() {
 
 	// /usr2: no default disk.  A second disk is something the user asked for,
 	// or the host shipped, and an empty second drive is the normal state.
-	String usr2 = args().usr2Path.empty() ? GetPref("usr2") : args().usr2Path;
-	if (!usr2.empty() && !MountHostPath("usr2", usr2, /*remember*/ false)) {
-		Log("/usr2 (%s) could not be mounted", usr2.c_str());
+	if (!args().usr2Path.empty()) {
+		if (!MountHostPath("usr2", args().usr2Path, rememberArgs)) {
+			Log("-usr2 %s could not be mounted", args().usr2Path.c_str());
+		}
+	} else {
+		String remembered = rememberDisks ? GetPref("usr2") : String();
+		if (!remembered.empty() && !MountHostPath("usr2", remembered, /*remember*/ false)) {
+			Log("remembered /usr2 (%s) could not be mounted", remembered.c_str());
+		}
 	}
 	if (fs::MountedBackend("usr2") == nullptr) MountPayloadImage("usr2", usr2Image());
 }

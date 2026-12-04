@@ -284,13 +284,20 @@ static const Value& kLittleEndian() { static Value v("littleEndian"); return v; 
 // BinaryData's own decision: its destructor checks ownsBuffer, so a borrowed
 // buffer (one raylib will free itself, see UnloadWaveSamples / UnloadFileData)
 // is left alone.  That keeps the existing ownership API working unchanged.
-static Value MakeHandle(BinaryData* data) {
-    return Value::NewHandle(data, [](void* p) { delete (BinaryData*)p; });
+static void BinaryDataFinalizer(void* p) {
+    delete (BinaryData*)p;
 }
 
-// The BinaryData behind a handle Value, or null if it is not one.
+static Value MakeHandle(BinaryData* data) {
+    return Value::NewHandle(data, BinaryDataFinalizer);
+}
+
+// The BinaryData behind a handle Value, or null if it is not one.  Check the
+// finalizer, so that some other kind of handle (such as a Matrix's) is never
+// mistaken for a RawData buffer.
 static BinaryData* HandleData(Value handleVal) {
     if (!handleVal.IsHandle()) return nullptr;
+    if (GCManager::GetHandle(handleVal).Callback != BinaryDataFinalizer) return nullptr;
     return (BinaryData*)handleVal.HandlePtr();
 }
 
@@ -737,6 +744,46 @@ static Value BuildRawDataClass() {
     rawDataClass.SetValue("setUtf8", WithNote(f,
     	"write a UTF-8 string at the given byte offset, truncated to fit; "
     	"returns bytes written"));
+
+    // copyFrom(src, srcOffset, destOffset, bytes) -- copy bytes from another
+    // RawData (or this one) into this one.  bytes = -1 means as many as
+    // there are; a larger count than there is room for is clamped.  The two
+    // ranges may be in the same buffer and overlap in any way: memmove copies
+    // as if the source bytes were first copied somewhere else.
+    f = Intrinsic::Create("");
+    f.AddParam("self");
+    f.AddParam("src");
+    f.AddParam("srcOffset", 0);
+    f.AddParam("destOffset", 0);
+    f.AddParam("bytes", -1);
+    f.set_Code(INTRINSIC_LAMBDA {
+        BinaryData* data = GetBinaryData(context);
+        if (data == nullptr) return IntrinsicResult(ErrorTypes::FileError("RawData has no buffer"));
+        int destLen = data->length;
+        Value src = context.GetArg(1);
+        BinaryData* srcData = nullptr;
+        if (src.Type() == ValueType::Map) srcData = HandleData(src.GetDict().Lookup(kHandle(), Value::Null));
+        if (srcData == nullptr) return IntrinsicResult(ErrorTypes::TypeError("RawData", src));
+        int srcLen = srcData->length;
+        int srcOff = context.GetArg(2).IntValue();
+        if (srcOff < 0) srcOff += srcLen;
+        if (srcOff < 0 || srcOff > srcLen) return IntrinsicResult(ErrorTypes::FileError("srcOffset out of bounds"));
+        int destOff = context.GetArg(3).IntValue();
+        if (destOff < 0) destOff += destLen;
+        if (destOff < 0 || destOff > destLen) return IntrinsicResult(ErrorTypes::FileError("destOffset out of bounds"));
+        int count = context.GetArg(4).IntValue();
+        if (count < -1) return IntrinsicResult(ErrorTypes::FileError("invalid byte count"));
+        if (count < 0 || count > srcLen - srcOff) count = srcLen - srcOff;
+        if (count > destLen - destOff) count = destLen - destOff;
+        if (count > 0 && srcData->bytes && data->bytes) {
+            memmove(data->bytes + destOff, srcData->bytes + srcOff, count);
+        }
+        return IntrinsicResult(Value((double)count));
+    });
+    rawDataClass.SetValue("copyFrom", WithNote(f,
+    	"copy bytes from another RawData (src) into this one, returning the "
+    	"number of bytes copied.  With bytes=-1, copy to the end of src, or as "
+    	"many as fit"));
 
     return GCManager::NewMapFromDict(rawDataClass);
 }

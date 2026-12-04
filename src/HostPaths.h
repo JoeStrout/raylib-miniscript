@@ -32,12 +32,14 @@ using MiniScript::String;
 // also names the browser storage, which every page on one origin would
 // otherwise share.
 //
-// Defaults to the executable's base name; a host application overrides it by
+// Defaults to "raylib-miniscript", shared by every app that keeps it (the
+// host warns when it writes preferences then); a host application overrides it by
 // setting `appId` in its hostopts file (see UserDisks.h).  Setting it after
 // anything has read a preference would silently split the prefs file in two, so
 // it is set once, during boot, before the first PrefsPath() call.
 void SetAppId(const String& appId);
 const String& AppId();
+bool HasAppId();    // true once SetAppId has accepted one (not the default)
 
 // The user's home directory.  Empty if the platform will not say.
 String HomeDir();

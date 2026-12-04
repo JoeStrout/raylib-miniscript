@@ -44,6 +44,8 @@ static String& appIdStorage() {
 	return id;
 }
 
+static bool hasAppId = false;
+
 void SetAppId(const String& appId) {
 	if (appId.empty()) return;
 	// A path component, not a path: an appId with a separator in it would put
@@ -57,9 +59,11 @@ void SetAppId(const String& appId) {
 		return;
 	}
 	appIdStorage() = appId;
+	hasAppId = true;
 }
 
 const String& AppId() { return appIdStorage(); }
+bool HasAppId() { return hasAppId; }
 
 //--------------------------------------------------------------------------------
 // Helpers

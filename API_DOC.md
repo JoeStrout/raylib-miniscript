@@ -1006,7 +1006,7 @@
 |saveRaw |**path**, **data** |Save a RawData object to a binary file.  Returns null on success, or an error. |
 |enterSandbox | |Enter sandbox mode (one-way; there is no way back) |
 |mountAppData |**mountName**="usr", **folderName** |Mount a folder of this application's own data as /usr or /usr2; returns true on success.  Removed by enterSandbox |
-|mountHost |**hostPath**="", **mountName**="usr" |Mount a host folder or zip archive as /usr or /usr2, and remember it; returns true on success.  Only the trusted interpreter may call this |
+|mountHost |**hostPath**="", **mountName**="usr" |Mount a host folder or zip archive as /usr or /usr2, and remember it (unless hostopts.txt has rememberDisks=0); returns true on success.  Only the trusted interpreter may call this |
 |mountBytes |**data**, **mountName**="usr" |Mount a zip archive held in a RawData as /usr or /usr2, read-only; returns true on success.  Only the trusted interpreter may call this |
 |isMounted |**mountName**="usr" |Whether a disk is mounted as /usr or /usr2 |
 |unmount |**mountName**="usr" |Unmount /usr or /usr2; returns true on success.  Removed by enterSandbox |

@@ -63,6 +63,11 @@ using MiniScript::String;
 //   usr2Image=more.zip      to mount read-only as /usr or /usr2 when nothing
 //                           else is.  On web it may sit beside the file
 //                           package rather than in it, and is then fetched.
+//   rememberDisks=0         the application remembers its own user disks (as
+//                           Mini Micro does, for disks the host cannot mount
+//                           at boot): the host neither restores /usr and /usr2
+//                           from preferences nor writes them.  -usr, -usr2,
+//                           usrImage, usr2Image and defaultDisk still apply.
 //
 // It is part of the app payload, chosen by whoever built the application, and
 // is read once at boot, long before any script runs.  An application that
@@ -81,8 +86,9 @@ void LoadHostOptions(const String& payloadDir);
 // runs.  On web this may wait (through ASYNCIFY) for an image to be fetched or
 // for browser storage to load.
 //
-// Command-line arguments are deliberately *not* written to preferences: they
-// are a testing and scripting affordance, not a change to what the user chose.
+// Command-line disks are written to preferences, like any other choice of the
+// user's (some users, especially on Linux, pick their disks this way every
+// time), except under --ignore-prefs, which leaves preferences untouched.
 void MountAtBoot();
 
 // Command line, parsed by main before anything else here.  Our own options are
