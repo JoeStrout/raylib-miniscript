@@ -323,6 +323,22 @@ static BinaryData* GetBinaryData(Context context) {
     return data;
 }
 
+// Return true if `v` is a RawData object: a map with the RawData class in its
+// __isa chain.  (Used to tell a bare `new RawData`, which has no buffer yet,
+// from some other map that merely lacks a _handle.)
+static bool IsRawData(Value v) {
+    Value rawDataClass = RawDataClass();
+    Value cur = v;
+    for (int depth = 0; depth < 256; depth++) {
+        if (cur.Type() != ValueType::Map) return false;
+        Value next = cur.GetDict().Lookup(Value::magicIsA, Value::Null);
+        if (next.IsNull()) return false;
+        if (next.RefEquals(rawDataClass)) return true;
+        cur = next;
+    }
+    return false;
+}
+
 // Resize this RawData's buffer, allocating it if it had none and releasing it
 // if the new size is zero.  Shared by rd.resize and the rd.len setter.
 static IntrinsicResult ResizeRawData(Context context, int newSize) {
@@ -757,14 +773,26 @@ static Value BuildRawDataClass() {
     f.AddParam("destOffset", 0);
     f.AddParam("bytes", -1);
     f.set_Code(INTRINSIC_LAMBDA {
-        BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return IntrinsicResult(ErrorTypes::FileError("RawData has no buffer"));
-        int destLen = data->length;
+        // A RawData with no buffer yet (a bare `new RawData`) has no _handle;
+        // like `len`, treat it as holding 0 bytes, on either side of the copy.
+        Value self = context.GetArg(0);
+        if (self.Type() != ValueType::Map) return IntrinsicResult(ErrorTypes::TypeError("RawData", self));
+        Value hv = self.GetDict().Lookup(kHandle(), Value::Null);
+        BinaryData* data = HandleData(hv);
+        int destLen = -1;
+        if (data != nullptr) destLen = data->length;
+        else if (hv.IsNull()) destLen = 0;
+        if (destLen < 0) return IntrinsicResult(ErrorTypes::FileError("RawData has no buffer"));
         Value src = context.GetArg(1);
         BinaryData* srcData = nullptr;
-        if (src.Type() == ValueType::Map) srcData = HandleData(src.GetDict().Lookup(kHandle(), Value::Null));
-        if (srcData == nullptr) return IntrinsicResult(ErrorTypes::TypeError("RawData", src));
-        int srcLen = srcData->length;
+        int srcLen = -1;
+        if (src.Type() == ValueType::Map) {
+            Value srcHv = src.GetDict().Lookup(kHandle(), Value::Null);
+            srcData = HandleData(srcHv);
+            if (srcData != nullptr) srcLen = srcData->length;
+            else if (srcHv.IsNull() && IsRawData(src)) srcLen = 0;
+        }
+        if (srcLen < 0) return IntrinsicResult(ErrorTypes::TypeError("RawData", src));
         int srcOff = context.GetArg(2).IntValue();
         if (srcOff < 0) srcOff += srcLen;
         if (srcOff < 0 || srcOff > srcLen) return IntrinsicResult(ErrorTypes::FileError("srcOffset out of bounds"));
@@ -775,7 +803,7 @@ static Value BuildRawDataClass() {
         if (count < -1) return IntrinsicResult(ErrorTypes::FileError("invalid byte count"));
         if (count < 0 || count > srcLen - srcOff) count = srcLen - srcOff;
         if (count > destLen - destOff) count = destLen - destOff;
-        if (count > 0 && srcData->bytes && data->bytes) {
+        if (count > 0 && srcData && srcData->bytes && data && data->bytes) {
             memmove(data->bytes + destOff, srcData->bytes + srcOff, count);
         }
         return IntrinsicResult(Value((double)count));
