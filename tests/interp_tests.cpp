@@ -708,8 +708,8 @@ static void testInterpLoadErrors() {
 	eqNum(readGlobal(a, "val"), 42, "...and runs when given one");
 }
 
-// Implicit output (for REPL echo) and buffered stdout (for a program that did
-// not shadow print).
+// Implicit output (the result of a REPL command), `_`, and buffered stdout (for a
+// program that did not shadow print).
 static void testInterpOutput() {
 	printf("\n-- Interp: lastResult and takeOutput --\n");
 	clearCapture();
@@ -722,9 +722,23 @@ static void testInterpOutput() {
 		"p.replLine \"print \"\"hello\"\"\"\n"
 		"printed = p.takeOutput\n"
 		"drained = p.takeOutput\n"
+		"p.replLine \"x = 9\"\n"
+		"underAfterAssign = p.getGlobal(\"_\")\n"
+		"p.replLine \"{\"\"a\"\": 1, \"\"b\"\": {}, \"\"c\"\": @print}\", 1, true\n"
+		"summarized = p.takeOutput\n"
+		"p.replLine \"{}\", 1, true\n"
+		"emptySummarized = p.takeOutput\n"
+		"p.replLine \"[1, 2]\", 1, true\n"
+		"listSummarized = p.takeOutput\n"
+		"p.replLine \"{\"\"a\"\": 1}\"\n"
+		"notSummarized = p.takeOutput\n"
 		"p.load \"7 + 7\"\n"
 		"p.runUntilDone 1\n"
 		"programEcho = p.takeOutput\n"
+		"p.replLine \"{\"\"a\"\": 1}\"\n"
+		"p.loadKeepingGlobals \"7 + 7\"\n"
+		"p.runUntilDone 1\n"
+		"underAfterProgram = p.getGlobal(\"_\")\n"
 		"p.dispose\n");
 
 	ok(g_err.empty(), "the parent script runs clean");
@@ -733,6 +747,58 @@ static void testInterpOutput() {
 	eqStr(readGlobal(a, "printed"), "hello\n", "an unshadowed print lands in the buffer");
 	ok(readGlobal(a, "drained").IsNull(), "takeOutput clears what it returns, and answers null when empty");
 	ok(readGlobal(a, "programEcho").IsNull(), "a loaded program does not echo its last expression");
+	eqNum(readGlobal(a, "underAfterAssign"), 5, "`_` holds the last result, and a command with none leaves it");
+	eqStr(readGlobal(a, "summarized"), "(map with 1 function, 1 map, and 1 other value)\n",
+		"summarizeMaps outputs a summary of a map result");
+	eqStr(readGlobal(a, "emptySummarized"), "{}\n", "...but an empty map in full");
+	eqStr(readGlobal(a, "listSummarized"), "[1, 2]\n", "...and anything but a map in full");
+	eqStr(readGlobal(a, "notSummarized"), "{\"a\": 1}\n", "without summarizeMaps, a map is output in full");
+	ok(readGlobal(a, "underAfterProgram").IsMap(), "a loaded program does not set `_`");
+}
+
+// The output callbacks: each output goes to its callback the moment it is
+// made, in order, run as the parent (whose globals it sees, and whose own print
+// goes to the parent's output, not back into the child's buffer).
+static void testInterpOutputCallbacks() {
+	printf("\n-- Interp: output callbacks --\n");
+	clearCapture();
+
+	Interpreter a = runParent(
+		"log = []\n"
+		"p = Interp.create\n"
+		"p.standardOutput = function(s, lineBreak)\n"
+		"	log.push \"out:\" + s + \":\" + lineBreak\n"
+		"	if s == \"echo\" then print \"parent saw \" + s\n"
+		"end function\n"
+		"p.implicitOutput = function(s, lineBreak)\n"
+		"	log.push \"imp:\" + s\n"
+		"end function\n"
+		"p.errorOutput = function(s, lineBreak)\n"
+		"	log.push \"err\"\n"
+		"end function\n"
+		"hasCallback = p.standardOutput != null\n"
+		"p.replLine \"print \"\"a\"\"; print \"\"b\"\", \"\"\"\"; 6*7\"\n"
+		"p.replLine \"print \"\"echo\"\"\"\n"
+		"p.replLine \"noSuchThing\"\n"
+		"p.load \"print \"\"c\"\"\"\n"
+		"p.runUntilDone 1\n"
+		"buffered = p.takeOutput\n"
+		"p.standardOutput = null\n"
+		"p.implicitOutput = null\n"
+		"p.replLine \"print \"\"d\"\"; 5\"\n"
+		"afterClear = p.takeOutput\n"
+		"logStr = log.join(\"|\")\n"
+		"p.dispose\n"
+		"q = Interp.create\n"
+		"q.standardOutput = 42\n");
+
+	eqNum(readGlobal(a, "hasCallback"), 1, "a set callback reads back");
+	eqStr(readGlobal(a, "logStr"), "out:a:1|out:b:0|imp:42|out:echo:1|err|out:c:1",
+		"print, the REPL result and errors each reach their callback, in order");
+	ok(strstr(g_out.c_str(), "parent saw echo") != nullptr, "a callback's own print is the parent's output");
+	ok(readGlobal(a, "buffered").IsNull(), "...and nothing that went to a callback is buffered");
+	eqStr(readGlobal(a, "afterClear"), "d\n5\n", "set back to null, output is buffered again");
+	ok(strstr(g_err.c_str(), "must be a function or null") != nullptr, "a callback that is not a function is refused");
 }
 
 // A child that drives a child of its own.  Nothing re-enters one VM -- each
@@ -1233,6 +1299,7 @@ int main() {
 	testInterpLoadAndGlobals();
 	testInterpLoadErrors();
 	testInterpOutput();
+	testInterpOutputCallbacks();
 	testInterpNesting();
 	testInterpGCRoots();
 	testInterpExit();

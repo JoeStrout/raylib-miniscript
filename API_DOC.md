@@ -1150,7 +1150,7 @@
 |setGlobals |**map** |bulk-seed the child's globals from a map (typically the caller's `globals`); returns the number of names copied |
 |load |**source**="", **sourceName**="" |load and compile a program into the child, with empty globals; sourceName is used in error messages.  Check `error` for a compile error, and runUntilDone to run it |
 |loadKeepingGlobals |**source**="" |as load, but the child keeps the globals it already has |
-|replLine |**line**="", **seconds**=0.03 |feed one REPL line to the child, and run it for up to `seconds`; if it is not finished by then, keep calling runUntilDone |
+|replLine |**line**="", **seconds**=0.03, **summarizeMaps**=0 |feed one REPL line to the child, and run it for up to `seconds`; if it is not finished by then, keep calling runUntilDone.  With `summarizeMaps`, a non-empty map result is output as a summary, not in full |
 |needMoreInput | |true when the last replLine left a block open |
 |runUntilDone |**seconds**=0.03 |run the child for up to `seconds`; returns true if it finished |
 |done | |true when the child has nothing left to run |
@@ -1161,7 +1161,13 @@
 |exitCode | |the result code the child passed to `exit`, or 0 |
 |error | |the child's last error as a string, or null |
 |stackTrace | |stack trace of the child's last error, as a list of strings captured where the error was raised (null for a compile error, or if there is no error) |
-|lastResult | |value of the last bare expression a replLine evaluated, for REPL echo |
+|lastResult | |value of the last bare expression a replLine evaluated (also in the child's `_`) |
+|standardOutput | |function called as f(s, lineBreak) with whatever the child prints; null (the default) buffers it for takeOutput |
+|standardOutput= |**value** |set standardOutput (p.standardOutput = @f) |
+|errorOutput | |function called as f(s, lineBreak) with the child's error messages; null (the default) drops them (see error) |
+|errorOutput= |**value** |set errorOutput (p.errorOutput = @f) |
+|implicitOutput | |function called as f(s, lineBreak) with the result of a REPL command, formatted; null (the default) buffers it for takeOutput |
+|implicitOutput= |**value** |set implicitOutput (p.implicitOutput = @f) |
 |takeOutput | |return and clear whatever the child has printed since the last call (null if nothing) |
 
 ## Plugins

@@ -22,6 +22,7 @@
 #include "Sandbox.h"
 #include "HostMap.h"
 #include "miniscript.h"
+#include "StringUtils.g.h"	// SummarizeMap
 #include "macros.h"
 #include <stdio.h>
 #include <vector>
@@ -66,6 +67,13 @@ struct InterpHandle {
 	Value handle;			// the handle that owns us; not itself a root
 	int running = 0;		// ActiveChild nesting depth
 	bool replRun = false;	// the current run came from replLine, not a load
+	bool summarizeMaps = false;	// replLine's summarizeMaps, for the run it started
+
+	// Set by script (standardOutput= and so on); null means the default:
+	// buffer for takeOutput, or for errors, nothing.
+	Value standardOutput;
+	Value errorOutput;
+	Value implicitOutput;
 	bool disposed = false;
 
 	// The trusted interpreter only (see "The trusted interpreter" below).
@@ -81,6 +89,9 @@ struct InterpHandle {
 	static void MarkRoots(void* userData) {
 		InterpHandle* h = (InterpHandle*)userData;
 		GCManager::Mark(h->envMap);
+		GCManager::Mark(h->standardOutput);
+		GCManager::Mark(h->errorOutput);
+		GCManager::Mark(h->implicitOutput);
 		if (IsNull(h->interp)) return;
 		GCManager::Mark(h->interp.Error());
 		GCManager::Mark(h->interp.lastImplicitResult());
@@ -102,6 +113,7 @@ void InterpHandle::Dispose() {
 	GCManager::UnregisterMarkCallback(MarkRoots, this);
 	interp = Interpreter();
 	outBuf = nullptr;
+	standardOutput = errorOutput = implicitOutput = Value::Null;
 }
 
 // The finalizer of every Interp handle.  It is also how a `_handle` is known to
@@ -121,13 +133,14 @@ static InterpHandle* HandleOf(Value self) {
 	return (InterpHandle*)handleVal.HandlePtr();
 }
 
-// The child we are currently running, or null.  This exists only for the output
-// delegates, which are bare function pointers with no user data and so have no
-// other way to know whose output they are carrying.  Nothing else should reach
-// for it: anything holding a Context can ask who is running, and anything
-// holding a handle already knows.  Saved and restored, so a child that drives a
-// child of its own nests correctly.
-static InterpHandle* g_activeChild = nullptr;
+// The guard of the child we are currently running, or null.  This exists only
+// for the output delegates, which are bare function pointers with no user data
+// and so have no other way to know whose output they are carrying, or whom to
+// hand it to.  Nothing else should reach for it: anything holding a Context can
+// ask who is running, and anything holding a handle already knows.  Saved and
+// restored, so a child that drives a child of its own nests correctly.
+struct ActiveChild;
+static ActiveChild* g_active = nullptr;
 
 //
 // It is also where privilege is decided.  Every slice of every child runs
@@ -135,16 +148,25 @@ static InterpHandle* g_activeChild = nullptr;
 // trusted interpreter: so an untrusted child that the trusted interpreter
 // creates and drives runs sandboxed, and the trusted interpreter's privilege
 // returns when that child's slice ends -- exceptions included.
+//
+// It also remembers who is running the child -- the VM waiting in replLine,
+// runUntilDone or load, and whether that code is trusted -- so that an output
+// callback can be run as that caller (see SendToCallback).  The caller is null
+// where no script asked: the host's own slice of the trusted interpreter.
 struct ActiveChild {
 	InterpHandle* h;
-	InterpHandle* prev;
+	ActiveChild* prev;
+	VMStorage* caller;
+	bool callerTrusted;			// (declared before trust, so read before it applies)
 	sandbox::TrustScope trust;
-	ActiveChild(InterpHandle* h) : h(h), prev(g_activeChild), trust(h->trusted) {
-		g_activeChild = h;
+	ActiveChild(InterpHandle* h, VMStorage* caller)
+		: h(h), prev(g_active), caller(caller),
+		  callerTrusted(sandbox::IsTrustedRunning()), trust(h->trusted) {
+		g_active = this;
 		if (h->running++ == 0) GCManager::AddRoot(h->handle);
 	}
 	~ActiveChild() {
-		g_activeChild = prev;
+		g_active = prev;
 		if (--h->running == 0) GCManager::RemoveRoot(h->handle);
 	}
 };
@@ -153,35 +175,108 @@ struct ActiveChild {
 // Output delegates
 //--------------------------------------------------------------------------------
 
-// Ordinary printing from a child usually never reaches here: the shell seeds
-// the child with a MiniScript `print` that draws to the text display, and
-// globals are consulted before the intrinsics table, so the shadow wins.  This
-// buffer is for output from a program that did *not* shadow print -- visible
-// via takeOutput rather than lost.
+// Hand a piece of a child's output to the callback its caller set, and return
+// true; or return false if there is no callback to call.  The callback runs
+// right away (so output stays in step with everything else the child does), on
+// the caller's VM, re-entrantly -- as RCore's raylib callbacks do -- and as the
+// caller: outside this child's guard, so output from the callback itself goes
+// wherever the caller's would, and with the caller's privilege, not the child's.
+// An error in it is the caller's error, raised on the caller's run.
+static bool SendToCallback(Value callback, String s, Boolean lineBreak) {
+	ActiveChild* g = g_active;
+	if (g == nullptr || g->caller == nullptr || callback.IsNull()) return false;
+	List<Value> args;
+	args.Add(Value(s));
+	args.Add(lineBreak ? Value::one : Value::zero);
+	g_active = g->prev;
+	{
+		sandbox::TrustScope asCaller(g->callerTrusted);
+		g->caller->RunFunction(callback, args);
+	}
+	g_active = g;
+	return true;
+}
+
+// What the child prints: to standardOutput if set, else buffered for
+// takeOutput, so a host that sets no callback still sees it.
+static void BufferOut(String s, Boolean lineBreak) {
+	g_active->h->outBuf = g_active->h->outBuf + s + (lineBreak ? String("\n") : String(""));
+}
+
 static void CaptureOut(String s, Boolean lineBreak) {
-	if (g_activeChild == nullptr) return;
-	g_activeChild->outBuf = g_activeChild->outBuf + s + (lineBreak ? String("\n") : String(""));
+	if (g_active == nullptr) return;
+	if (SendToCallback(g_active->h->standardOutput, s, lineBreak)) return;
+	BufferOut(s, lineBreak);
 }
 
-// REPL echo of a bare expression.  Only replLine can produce this: a loaded
-// program is compiled and run rather than fed to REPL(), so one that happens to
-// end in an expression does not echo it.
+// The result of a REPL command that ends in a bare expression, formatted.  Only
+// replLine can produce this: a loaded program is compiled and run rather than
+// fed to REPL(), so one that happens to end in an expression has no result.
+// When the shell asked for it (summarizeMaps; it does so for a bare `import`),
+// a non-empty map result is summarized rather than shown in full.  It goes to
+// implicitOutput if set, else to the buffer, like print.
 static void CaptureImplicit(String s, Boolean lineBreak) {
-	if (g_activeChild == nullptr) return;
-	CaptureOut(s, lineBreak);
+	if (g_active == nullptr) return;
+	InterpHandle* h = g_active->h;
+	if (h->summarizeMaps) {
+		Value result = h->interp.lastImplicitResult();
+		if (result.IsMap() && result.MapCount() > 0) s = StringUtils::SummarizeMap(result);
+	}
+	if (SendToCallback(h->implicitOutput, s, lineBreak)) return;
+	BufferOut(s, lineBreak);
 }
 
-// Errors are not buffered.  The Interpreter keeps the error as a Value
-// (`Error`), with the stack trace hanging off it, until the next line or run
-// clears it -- which is a better source for the shell than a formatted string,
-// so `error` and `stackTrace` below read that instead.  Swallowing here just
-// keeps a child's error off the host's stdout, where nobody asked for it.
-static void SwallowErr(String, Boolean) {
+// Errors go to errorOutput if set, and otherwise nowhere: they are not
+// buffered.  The Interpreter keeps the error as a Value (`Error`), with the
+// stack trace hanging off it, until the next line or run clears it -- which is
+// a better source for a shell than a formatted string, so `error` and
+// `stackTrace` below read that.  Swallowing here just keeps a child's error off
+// the host's stdout, where nobody asked for it.
+static void CaptureErr(String s, Boolean lineBreak) {
+	if (g_active == nullptr) return;
+	SendToCallback(g_active->h->errorOutput, s, lineBreak);
 }
 
 //--------------------------------------------------------------------------------
 // Interp instances
 //--------------------------------------------------------------------------------
+
+// The three output callbacks -- standardOutput, errorOutput, implicitOutput --
+// are each a getter and a setter (`p.standardOutput = @f`), alike but for which
+// field they touch; so they are one template, instantiated three times.
+static const char* kOutputNames[] = {"standardOutput", "errorOutput", "implicitOutput"};
+
+static Value& OutputField(InterpHandle* h, int which) {
+	if (which == 0) return h->standardOutput;
+	if (which == 1) return h->errorOutput;
+	return h->implicitOutput;
+}
+
+static bool RefuseForTrusted(Context& context, InterpHandle* h, const char* what, bool afterLatchOnly);
+static InterpHandle* GetHandle(Context context);
+
+template <int which>
+static IntrinsicResult GetOutputCallback(Context context, IntrinsicResult) {
+	InterpHandle* h = GetHandle(context);
+	if (h == nullptr) return IntrinsicResult::Null;
+	return IntrinsicResult(OutputField(h, which));
+}
+
+// The trusted interpreter takes no callback: its output would run someone
+// else's code, at whichever privilege, and it has nobody waiting on it anyway.
+template <int which>
+static IntrinsicResult SetOutputCallback(Context context, IntrinsicResult) {
+	InterpHandle* h = GetHandle(context);
+	if (h == nullptr) return IntrinsicResult::Null;
+	if (RefuseForTrusted(context, h, kOutputNames[which], /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
+	Value callback = context.GetArg(1);
+	if (!callback.IsNull() && callback.Type() != ValueType::Function) {
+		context.vm.RaiseRuntimeError(String(kOutputNames[which]) + " must be a function or null");
+		return IntrinsicResult::Null;
+	}
+	OutputField(h, which) = callback;
+	return IntrinsicResult::Null;
+}
 
 static InterpHandle* GetHandle(Context context) {
 	Value self = context.GetArg(0);
@@ -207,7 +302,7 @@ static InterpHandle* GetHandle(Context context) {
 static void Bootstrap(InterpHandle* h) {
 	h->interp.set_standardOutput(&CaptureOut);
 	h->interp.set_implicitOutput(&CaptureImplicit);
-	h->interp.set_errorOutput(&SwallowErr);
+	h->interp.set_errorOutput(&CaptureErr);
 }
 
 // Compile source as a program, ready to run on the next runUntilDone.
@@ -224,8 +319,8 @@ static void Bootstrap(InterpHandle* h) {
 // report a compile error: it lands in `error` before the caller has run
 // anything, which is what a shell wants to print instead of starting a program
 // that cannot run.  A failed compile leaves no VM, so the child reads as done.
-static void LoadSource(InterpHandle* h, String source, bool freshGlobals) {
-	ActiveChild guard(h);
+static void LoadSource(InterpHandle* h, VMStorage* caller, String source, bool freshGlobals) {
+	ActiveChild guard(h, caller);
 	h->replRun = false;
 	if (freshGlobals) {
 		h->interp.Reset(source);
@@ -477,7 +572,7 @@ static Value BuildInterpClass() {
 		sandbox::SetHasTrusted();
 
 		h->interp.set_SourceFile(context.GetArg(2).ToString());
-		LoadSource(h, context.GetArg(1).ToString(), /*freshGlobals*/ true);
+		LoadSource(h, nullptr, context.GetArg(1).ToString(), /*freshGlobals*/ true);
 
 		ValueDict inst;
 		inst.SetValue(Value::magicIsA, InterpClass());
@@ -618,7 +713,7 @@ static Value BuildInterpClass() {
 		if (h == nullptr) return IntrinsicResult::Null;
 		if (RefuseForTrusted(context, h, "load", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		h->interp.set_SourceFile(context.GetArg(2).ToString());
-		LoadSource(h, context.GetArg(1).ToString(), /*freshGlobals*/ true);
+		LoadSource(h, &context.vm, context.GetArg(1).ToString(), /*freshGlobals*/ true);
 		return IntrinsicResult::Null;
 	});
 	// load and compile a program into the child, with empty globals; check
@@ -634,7 +729,7 @@ static Value BuildInterpClass() {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
 		if (RefuseForTrusted(context, h, "loadKeepingGlobals", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
-		LoadSource(h, context.GetArg(1).ToString(), /*freshGlobals*/ false);
+		LoadSource(h, &context.vm, context.GetArg(1).ToString(), /*freshGlobals*/ false);
 		return IntrinsicResult::Null;
 	});
 	// as load, but the child keeps the globals it already has
@@ -645,20 +740,24 @@ static Value BuildInterpClass() {
 	f.AddParam("self");
 	f.AddParam("line", "");
 	f.AddParam("seconds", 0.03);
+	f.AddParam("summarizeMaps", Value::zero);
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = GetHandle(context);
 		if (h == nullptr) return IntrinsicResult::Null;
 		if (RefuseForTrusted(context, h, "replLine", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
-		ActiveChild guard(h);
+		ActiveChild guard(h, &context.vm);
 		h->replRun = true;
+		h->summarizeMaps = context.GetArg(3).BoolValue();
 		h->interp.REPL(context.GetArg(1).ToString(), context.GetArg(2).DoubleValue());
 		return IntrinsicResult::Null;
 	});
 	// feed one REPL line to the child, and run it for up to `seconds`; if it is
-	// not finished by then, keep calling runUntilDone
+	// not finished by then, keep calling runUntilDone.  With summarizeMaps, a
+	// non-empty map result is output as a summary, not in full
 	interpClass.SetValue("replLine", WithNote(f,
 		"feed one REPL line to the child, and run it for up to `seconds`; if it is not "
-		"finished by then, keep calling runUntilDone"));
+		"finished by then, keep calling runUntilDone.  With `summarizeMaps`, a non-empty "
+		"map result is output as a summary, not in full"));
 
 	f = Intrinsic::Create("");
 	f.AddParam("self");
@@ -679,11 +778,11 @@ static Value BuildInterpClass() {
 		if (h == nullptr) return IntrinsicResult::Null;
 		if (RefuseForTrusted(context, h, "runUntilDone", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		double seconds = context.GetArg(1).DoubleValue();
-		ActiveChild guard(h);
+		ActiveChild guard(h, &context.vm);
 		// Both honor their time limit whatever the child is doing, so the
 		// shell gets its frame back even from `while true; end while`.  A
 		// line from replLine goes on with ContinueREPL, which captures the
-		// echo of a bare expression when the line ends -- not RunUntilDone,
+		// result of a bare expression when the line ends -- not RunUntilDone,
 		// which never captures, so a line slower than one slice lost it.
 		if (h->replRun) h->interp.ContinueREPL(seconds);
 		else h->interp.RunUntilDone(seconds, /*returnEarly*/ true);
@@ -814,9 +913,57 @@ static Value BuildInterpClass() {
 		if (RefuseForTrusted(context, h, "lastResult", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
 		return IntrinsicResult(h->interp.lastImplicitResult());
 	});
-	// value of the last bare expression a replLine evaluated, for REPL echo
+	// value of the last bare expression a replLine evaluated (also in the child's `_`)
 	interpClass.SetValue("lastResult", WithNote(f,
-		"value of the last bare expression a replLine evaluated, for REPL echo"));
+		"value of the last bare expression a replLine evaluated (also in the child's `_`)"));
+
+	// The output callbacks: each called as f(s, lineBreak) the moment the child
+	// produces that output, as the code that is running the child.  Unset (null),
+	// print and REPL results go to takeOutput's buffer, and errors nowhere.
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.set_Code(&GetOutputCallback<0>);
+	// function called as f(s, lineBreak) with whatever the child prints; null (the default) buffers it for takeOutput
+	interpClass.SetValue("standardOutput", WithNote(f,
+		"function called as f(s, lineBreak) with whatever the child prints; null (the default) "
+		"buffers it for takeOutput"));
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.AddParam("value");
+	f.set_Code(&SetOutputCallback<0>);
+	// set standardOutput (p.standardOutput = @f)
+	interpClass.SetValue("standardOutput=", WithNote(f,
+		"set standardOutput (p.standardOutput = @f)"));
+
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.set_Code(&GetOutputCallback<1>);
+	// function called as f(s, lineBreak) with the child's error messages; null (the default) drops them (see error)
+	interpClass.SetValue("errorOutput", WithNote(f,
+		"function called as f(s, lineBreak) with the child's error messages; null (the default) "
+		"drops them (see error)"));
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.AddParam("value");
+	f.set_Code(&SetOutputCallback<1>);
+	// set errorOutput (p.errorOutput = @f)
+	interpClass.SetValue("errorOutput=", WithNote(f,
+		"set errorOutput (p.errorOutput = @f)"));
+
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.set_Code(&GetOutputCallback<2>);
+	// function called as f(s, lineBreak) with the result of a REPL command, formatted; null (the default) buffers it for takeOutput
+	interpClass.SetValue("implicitOutput", WithNote(f,
+		"function called as f(s, lineBreak) with the result of a REPL command, formatted; null "
+		"(the default) buffers it for takeOutput"));
+	f = Intrinsic::Create("");
+	f.AddParam("self");
+	f.AddParam("value");
+	f.set_Code(&SetOutputCallback<2>);
+	// set implicitOutput (p.implicitOutput = @f)
+	interpClass.SetValue("implicitOutput=", WithNote(f,
+		"set implicitOutput (p.implicitOutput = @f)"));
 
 	f = Intrinsic::Create("");
 	f.AddParam("self");
@@ -872,7 +1019,7 @@ void StepTrustedInterpreter() {
 
 	bool hadError = !h->interp.Error().IsNull();
 	{
-		ActiveChild guard(h);   // carries the TrustScope(true)
+		ActiveChild guard(h, nullptr); // carries the TrustScope(true)
 		h->interp.RunUntilDone(kTrustedSliceSeconds, /*returnEarly*/ true);
 	}
 	// Its errors go nowhere else (SwallowErr), and nobody may run it to look,
@@ -894,7 +1041,7 @@ void TeardownInterpreters() {
 		GCManager::RemoveRoot(h->handle);
 		h->Dispose();
 	}
-	g_activeChild = nullptr;
+	g_active = nullptr;
 	g_restartRequests.clear();
 }
 

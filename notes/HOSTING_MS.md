@@ -123,8 +123,9 @@ with no way to spawn a second interpreter.
 | `p.stackTrace` | List of strings, captured at the error |
 | `p.exitRequested` | True if the child called `exit` |
 | `p.exitCode` | The result code it passed, or 0 |
-| `p.lastResult` | `lastImplicitResult`, for REPL echo |
-| `p.takeOutput` | Drain and clear whatever reached stdout/stderr |
+| `p.lastResult` | `lastImplicitResult` (also the child's `_`) |
+| `p.takeOutput` | Drain and clear buffered output (printing and REPL results with no callback set) |
+| `p.standardOutput`, `p.errorOutput`, `p.implicitOutput` | Output callbacks, `f(s, lineBreak)`; assignable |
 
 `runUntilDone` is the load-bearing one.  It calls
 `RunUntilDone(seconds, /*returnEarly*/ true)`, which honors its time limit
@@ -160,19 +161,23 @@ consequences.
 
 ### Output
 
-Errors need no buffering: `Interpreter.Error` is an error *Value* that already
-carries its stack trace, and the runtime clears it on the next line or run,
-which is exactly the lifetime the shell wants — so `p.error` and `p.stackTrace`
-read that, and `errorOutput` is just a sink keeping a child's errors off the
-host's stdout.  Ordinary printing needs no host support at all, because globals
-are consulted before the intrinsics table (`LookupVariable`, above): seeding the
-child with a MiniScript `print` that writes to the text display shadows it.  The
+The child's three outputs -- standard, error and implicit, as in MiniScript 1 --
+each go to a callback the caller sets (`p.standardOutput = @f`, and so on),
+called as `f(s, lineBreak)` the moment the output is made.  It runs on the
+caller's VM, re-entrantly, as the caller: outside the child's guard, so the
+callback's own printing goes wherever the caller's would, and with the caller's
+privilege.  The shell sets standard and implicit output to print on the child's
+`text`, so the intrinsic `print` needs no shadow.  (It once had one, a seeded
+MiniScript `print`; output then reached the display only at the end of a slice,
+out of step with everything else the program did.)
+
+With no callback, print and REPL results are buffered into `outBuf` and drained
+by `takeOutput`, and errors go nowhere.  Errors need no buffering:
+`Interpreter.Error` is an error *Value* that already carries its stack trace,
+and the runtime clears it on the next line or run, which is exactly the
+lifetime the shell wants -- so `p.error` and `p.stackTrace` read that.  The
 `write` and `writeLine` intrinsics Mini Micro 1 needed (`Shell.cs:990`) have no
 counterpart here.
-
-`standardOutput` is still buffered into `outBuf` and drained by `takeOutput`, so
-that anything reaching real stdout — from a program that did *not* shadow
-`print` — is visible rather than lost.
 
 ### The shared request map
 
@@ -311,9 +316,9 @@ buffer.**  The plan had `errorOutput` write into `errBuf` and call
 *Value* that already carries its trace (`ErrorTypes.RuntimeError` attaches
 `value_current_stack_trace()`), it covers compile errors as well as runtime
 ones, and the runtime clears it on the next line or run — which is exactly the
-lifetime the shell wants.  So `errBuf` is gone; `errorOutput` is a sink that
-only keeps a child's errors off the host's stdout.  `outBuf` and `takeOutput`
-are as described.
+lifetime the shell wants.  So `errBuf` is gone; with no callback set, error
+output just stays off the host's stdout.  `outBuf` and `takeOutput` are as
+described, for output that has no callback.
 
 ### MiniScript 2 change candidates found here
 
