@@ -322,13 +322,10 @@ Two are already fixed upstream — `exit` keeping its state in a host static
 REPL-only — which is the model for the rest of these: fix them where they belong
 rather than working around them in the host.  What is left:
 
-- `REPL(line, timeLimit)` captures implicit output whenever its loop exits,
-  guarded only on `hasImplicitOutput && !hadRuntimeError`
-  (`Interpreter.cs:516`).  A time-limit break sets neither, so a run cut short
-  still captures r0 — whatever the half-finished computation left there.  In
-  practice that reads as null, so a slow expression silently loses its echo
-  rather than echoing garbage; a time-sliced REPL wants the capture deferred
-  until the run ends.
+- A REPL line that outlasts its first slice must be continued with
+  `ContinueREPL`, not `RunUntilDone`: only the REPL path captures the implicit
+  result, and only when the line's run actually ends.  `runUntilDone` does
+  this for a run that came from `replLine` (`InterpHandle::replRun`).
 - `REPL` should honor `SourceFile` the way `Compile` does.  This no longer
   affects `load` (which compiles), only `replLine`.
 - Nothing marks `Interpreter.Error` or `Interpreter.lastImplicitResult` as GC

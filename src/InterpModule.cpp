@@ -65,6 +65,7 @@ struct InterpHandle {
 	String outBuf;			// drained by takeOutput
 	Value handle;			// the handle that owns us; not itself a root
 	int running = 0;		// ActiveChild nesting depth
+	bool replRun = false;	// the current run came from replLine, not a load
 	bool disposed = false;
 
 	// The trusted interpreter only (see "The trusted interpreter" below).
@@ -225,6 +226,7 @@ static void Bootstrap(InterpHandle* h) {
 // that cannot run.  A failed compile leaves no VM, so the child reads as done.
 static void LoadSource(InterpHandle* h, String source, bool freshGlobals) {
 	ActiveChild guard(h);
+	h->replRun = false;
 	if (freshGlobals) {
 		h->interp.Reset(source);
 		h->interp.Compile();
@@ -648,6 +650,7 @@ static Value BuildInterpClass() {
 		if (h == nullptr) return IntrinsicResult::Null;
 		if (RefuseForTrusted(context, h, "replLine", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		ActiveChild guard(h);
+		h->replRun = true;
 		h->interp.REPL(context.GetArg(1).ToString(), context.GetArg(2).DoubleValue());
 		return IntrinsicResult::Null;
 	});
@@ -677,9 +680,13 @@ static Value BuildInterpClass() {
 		if (RefuseForTrusted(context, h, "runUntilDone", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
 		double seconds = context.GetArg(1).DoubleValue();
 		ActiveChild guard(h);
-		// RunUntilDone honors its time limit whatever the child is doing, so
-		// the shell gets its frame back even from `while true; end while`.
-		h->interp.RunUntilDone(seconds, /*returnEarly*/ true);
+		// Both honor their time limit whatever the child is doing, so the
+		// shell gets its frame back even from `while true; end while`.  A
+		// line from replLine goes on with ContinueREPL, which captures the
+		// echo of a bare expression when the line ends -- not RunUntilDone,
+		// which never captures, so a line slower than one slice lost it.
+		if (h->replRun) h->interp.ContinueREPL(seconds);
+		else h->interp.RunUntilDone(seconds, /*returnEarly*/ true);
 		return IntrinsicResult(h->interp.Done() ? Value::one : Value::zero);
 	});
 	// run the child for up to `seconds`; returns true if it finished
