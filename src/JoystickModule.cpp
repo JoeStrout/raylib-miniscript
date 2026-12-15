@@ -28,6 +28,13 @@
 //  on desktop.  So triggers and D-pads are axes on every platform, as they
 //  are in raw HID.
 //
+//  Axis and button order is whatever the platform's HID layer gives, and
+//  that differs: GLFW sorts axes by HID usage (X, Y, Z, ...), while browsers
+//  each have their own rules (Firefox keeps the device's own order, for
+//  example), and the Gamepad API does not expose the usages that would let
+//  us reconcile them.  So the same unrecognized device can number its axes
+//  differently on desktop and in each browser, just as in Unity.
+//
 //  Each frame's state is a snapshot, taken where raylib polls its own input
 //  (after EndDrawing), so every read within a frame agrees, and presses and
 //  releases are found by comparing with the previous snapshot.  Nothing is
@@ -274,7 +281,8 @@ void AddJoystickIntrinsics() {
 	joystickMap.SetValue("axis", WithNote(i,
 		"Get the value of one axis of the given joystick, -1 to 1, by its raw index (0 if "
 		"there is no such axis).  Analog triggers are axes too, usually resting at -1, "
-		"and so is each D-pad (hat), as an x, y pair of -1, 0 or 1 (up is -1)."));
+		"and so is each D-pad (hat), as an x, y pair of -1, 0 or 1 (up is -1).  Axis order "
+		"is the platform's, and can differ between desktop and each browser for the same device."));
 
 	i = Intrinsic::Create("");
 	i.AddParam("joystick", 0);
