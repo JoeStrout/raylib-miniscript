@@ -13,15 +13,20 @@
 //  module is the alternative: axes and buttons by index, as the device
 //  reports them, like Unity's (and so Mini Micro's) joystick input.
 //
-//  Desktop: GLFW's raw joystick API (glfwGetJoystickAxes/Buttons), which
-//  needs no mapping.  GLFW appends each hat (D-pad) to the buttons as four
-//  more buttons (up, right, down, left).
+//  Desktop: GLFW's raw joystick API (glfwGetJoystickAxes/Buttons/Hats),
+//  which needs no mapping.  Each hat (D-pad) is appended to the axes as two
+//  more axes, x then y, each -1, 0 or 1 (up is -1, as on the sticks), as
+//  Unity does.  GLFW also reports each hat as four extra buttons at the end
+//  of the button list (its GLFW_JOYSTICK_HAT_BUTTONS default, which raylib
+//  leaves on); those are dropped, so a D-pad does not appear twice.
 //
 //  Web: the browser Gamepad API, via emscripten.  For a pad the browser
 //  recognizes (mapping "standard"), it has already moved the analog triggers
-//  out of the axes into buttons 6 and 7; their values are appended as two
-//  more axes, scaled to -1 (released) .. 1, so that triggers are axes on
-//  every platform, as they are in raw HID.
+//  out of the axes into buttons 6 and 7, and reports the D-pad as buttons
+//  12-15.  Those stay buttons, but are also appended as axes: the triggers
+//  scaled to -1 (released) .. 1, then the D-pad as an x, y pair like a hat
+//  on desktop.  So triggers and D-pads are axes on every platform, as they
+//  are in raw HID.
 //
 //  Each frame's state is a snapshot, taken where raylib polls its own input
 //  (after EndDrawing), so every read within a frame agrees, and presses and
@@ -99,6 +104,16 @@ static void ReadJoysticks() {
 				js.axes[axisCount++] = (float)(pad.analogButton[t] * 2.0 - 1.0);
 			}
 		}
+		// Its D-pad is buttons 12-15 (up, down, left, right); make it an
+		// axis pair too, like a hat on desktop.
+		if (strcmp(pad.mapping, "standard") == 0 && pad.numButtons > 15) {
+			if (axisCount < kMaxAxes) {
+				js.axes[axisCount++] = (float)(pad.digitalButton[15] - pad.digitalButton[14]);
+			}
+			if (axisCount < kMaxAxes) {
+				js.axes[axisCount++] = (float)(pad.digitalButton[13] - pad.digitalButton[12]);
+			}
+		}
 		js.axisCount = axisCount;
 		for (int a = axisCount; a < kMaxAxes; a++) js.axes[a] = 0;
 		int buttonCount = pad.numButtons < kMaxButtons ? pad.numButtons : kMaxButtons;
@@ -112,23 +127,36 @@ static void ReadJoysticks() {
 	bool ready = IsWindowReady();
 	for (int j = 0; j < kMaxJoysticks; j++) {
 		JoystickState& js = joysticks[j];
-		int axisCount = 0, buttonCount = 0;
+		int axisCount = 0, buttonCount = 0, hatCount = 0;
 		const float* axes = nullptr;
 		const unsigned char* buttons = nullptr;
+		const unsigned char* hats = nullptr;
 		js.present = ready && glfwJoystickPresent(GLFW_JOYSTICK_1 + j);
 		if (js.present) {
 			const char* name = glfwGetJoystickName(GLFW_JOYSTICK_1 + j);
 			js.name = name ? name : "";
 			axes = glfwGetJoystickAxes(GLFW_JOYSTICK_1 + j, &axisCount);
 			buttons = glfwGetJoystickButtons(GLFW_JOYSTICK_1 + j, &buttonCount);
+			hats = glfwGetJoystickHats(GLFW_JOYSTICK_1 + j, &hatCount);
 			if (axes == nullptr) axisCount = 0;
 			if (buttons == nullptr) buttonCount = 0;
+			if (hats == nullptr) hatCount = 0;
+			// Drop the four buttons GLFW appends for each hat (see the
+			// header comment); the hats become axes below instead.
+			if (buttonCount >= hatCount * 4) buttonCount -= hatCount * 4;
 		} else {
 			js.name.clear();
 		}
 		if (axisCount > kMaxAxes) axisCount = kMaxAxes;
 		if (buttonCount > kMaxButtons) buttonCount = kMaxButtons;
 		for (int a = 0; a < kMaxAxes; a++) js.axes[a] = a < axisCount ? axes[a] : 0;
+		for (int h = 0; h < hatCount && axisCount < kMaxAxes; h++) {
+			int hat = hats[h];
+			js.axes[axisCount++] = (float)(((hat & GLFW_HAT_RIGHT) ? 1 : 0) - ((hat & GLFW_HAT_LEFT) ? 1 : 0));
+			if (axisCount < kMaxAxes) {
+				js.axes[axisCount++] = (float)(((hat & GLFW_HAT_DOWN) ? 1 : 0) - ((hat & GLFW_HAT_UP) ? 1 : 0));
+			}
+		}
 		for (int b = 0; b < kMaxButtons; b++) {
 			js.buttons[b] = b < buttonCount && buttons[b] == GLFW_PRESS;
 		}
@@ -231,8 +259,7 @@ void AddJoystickIntrinsics() {
 		return IntrinsicResult(js != nullptr ? js->buttonCount : 0);
 	});
 	joystickMap.SetValue("buttonCount", WithNote(i,
-		"Get the number of buttons the given joystick reports (0 if none is connected); "
-		"on desktop this includes 4 per hat (D-pad)"));
+		"Get the number of buttons the given joystick reports (0 if none is connected)"));
 
 	i = Intrinsic::Create("");
 	i.AddParam("joystick", 0);
@@ -246,7 +273,8 @@ void AddJoystickIntrinsics() {
 	});
 	joystickMap.SetValue("axis", WithNote(i,
 		"Get the value of one axis of the given joystick, -1 to 1, by its raw index (0 if "
-		"there is no such axis).  Analog triggers are axes too, usually resting at -1."));
+		"there is no such axis).  Analog triggers are axes too, usually resting at -1, "
+		"and so is each D-pad (hat), as an x, y pair of -1, 0 or 1 (up is -1)."));
 
 	i = Intrinsic::Create("");
 	i.AddParam("joystick", 0);
