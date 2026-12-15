@@ -32,6 +32,9 @@ classifyReturnLine = function(line)
 	if arg.startsWith("Vector4ToValue") then return "list"
 	if arg.contains("ToValue") then return "map"
 	if arg.contains("Class()") then return "map"
+	if arg.startsWith("DynamicMap(") or arg.contains(".AsMap()") then return "map"
+	if arg.startsWith("DynamicList(") then return "list"
+	if arg.contains("? Value::one : Value::zero") then return "number"
 	// Methods that return their receiver (for chaining); every class here is a map.
 	if arg.startsWith("context.GetVar(""self"")") then return "map"
 	if arg.startsWith("self)") then return "map"
@@ -95,6 +98,7 @@ inferReturnType = function(block)
 		for line in block
 			lt = line.trim
 			if lt.startsWith("ValueList ") then return "list"
+			if lt.contains("= StringList(") then return "list"
 			if lt.startsWith("ValueDict result") then return "map"
 			if lt.startsWith("String result") or lt.startsWith("String str") then return "string"
 		end for
@@ -237,11 +241,19 @@ sectionConfig["joystick module"]   = ["joystick",   "joystick",   "src/JoystickM
 sectionConfig["RawData"]           = ["RawData",    "RawData",    "src/RawData.cpp",         "rawDataClass",    0]
 sectionConfig["Matrix"]            = ["Matrix",     "Matrix",     "src/MatrixClass.cpp",     "matrixClass",     0]
 sectionConfig["physicsCore"]       = ["physicsCore", "physicsCore", "src/PhysicsCore.cpp",   "physicsModule",   0]
+sectionConfig["Interp"]            = ["Interp",     "Interp",     "src/InterpModule.cpp",    "interpClass",     0]
 
 // Return types the scanner can't infer, e.g. when the intrinsic's code is a
 // separate function attached with set_Code(&fn) rather than an inline lambda.
 returnTypeOverrides = {
-	"import": "map" }
+	"import": "map",
+	"getGlobal": "any",          // Interp: whatever the child's global holds
+	"lastResult": "any",
+	"error": "string",           // Interp: Value(DescribeError(...))
+	"takeOutput": "string",      // Interp: Value(String)
+	"standardOutput": "function",
+	"errorOutput": "function",
+	"implicitOutput": "function" }
 
 // Scan all source files.
 print "Scanning C++ source files for return types..."
@@ -504,6 +516,46 @@ if currentHeading != "" then
 	writeOverview(currentFolder, currentHeading, overviewRows)
 	overviewCount += 1
 end if
+
+// ---------------------------------------------------------------------------
+// Sidebar: the "## Extensions" list links every non-raylib section's overview.
+// The rest of _Sidebar.md is written by hand, and kept as it is.
+// ---------------------------------------------------------------------------
+updateSidebar = function
+	sidebarPath = file.child(wikiDir, "_Sidebar.md")
+	lines = file.readLines(sidebarPath)
+	if lines == null then
+		print "Could not read " + sidebarPath + "; sidebar not updated"
+		return
+	end if
+	start = lines.indexOf("## Extensions")
+	if start == null then
+		print "No '## Extensions' heading in " + sidebarPath + "; sidebar not updated"
+		return
+	end if
+	// The list runs to the next heading, or the end of the file.
+	stop = start + 1
+	while stop < lines.len and not lines[stop].startsWith("#")
+		stop += 1
+	end while
+
+	pairs = []
+	for cfg in sectionConfig.values
+		if cfg[1] == "raylib" then continue
+		pairs.push [cfg[0].lower, cfg[0]]
+	end for
+	pairs.sort 0
+	newList = ["## Extensions", ""]
+	for p in pairs
+		newList.push "- [" + p[1] + "](" + p[1] + ")"
+	end for
+	if stop < lines.len then newList += ["", ""]   // spacing before the next heading
+
+	lines = lines[:start] + newList + lines[stop:]
+	file.writeLines(sidebarPath, lines)
+	print "Updated Extensions list in " + sidebarPath + " (" + pairs.len + " entries)"
+end function
+updateSidebar
 
 print ""
 print "Generated " + pageCount + " wiki pages and " + overviewCount + " overview files."
