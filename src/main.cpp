@@ -9,6 +9,7 @@
 #include "FileModule.h"
 #include "MoreIntrinsics.h"
 #include "HttpModule.h"
+#include "JoystickModule.h"
 #include "PhysicsCore.h"
 #include "InterpModule.h"
 #include "Plugin.h"
@@ -255,6 +256,9 @@ void InitMiniScript() {
 	// Add HTTP module
 	AddHttpIntrinsics();
 
+	// Add joystick module (raw joystick input)
+	AddJoystickIntrinsics();
+
 #ifdef MS_ENABLE_INTERP
 	// Add the Interp class (child interpreters -- see notes/HOSTING_MS.md).
 	// On unless the build turns it off: a host application may run on this
@@ -429,6 +433,7 @@ static void Teardown(bool warm) {
 	// What the run left behind in the host.
 	ResetMoreIntrinsicsState();
 	ResetHttpState();
+	ResetJoystickState();
 	userdisks::ClearDroppedFiles();
 	sandbox::ResetForRestart();
 	if (warm) ResetRaylibSettings();

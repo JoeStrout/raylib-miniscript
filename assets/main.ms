@@ -144,13 +144,14 @@ end function
 
 // Create a button for each example
 buttons = []
+columns = 3
 column = 0
 y = 200
-dy = 60
+dy = 64
 addButton = function(label, module=null)
 	if module == null then module = label.lower
-	btn = Button.Make(label, 480 - 200 + 400*column, y)
-	outer.column = 1 - column
+	btn = Button.Make(label, 480 + 280 * (column - 1), y)
+	outer.column = (column + 1) % columns
 	if column == 0 then outer.y += dy
 	btn.action = function
 		mod = import(module)
@@ -179,6 +180,7 @@ addButton "SDF Fonts", "text_font_sdf"
 addButton "Game of Life", "lifeDemo"
 addButton "Physics Demo", "physicsDemo"
 addButton "Angry Balls", "angryBalls"
+addButton "Joystick Demo", "joystickDemo"
 
 printCentered = function(s, y, fontSize=20, color)
 	if color == null then color = rl.WHITE

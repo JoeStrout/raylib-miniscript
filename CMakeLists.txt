@@ -71,6 +71,7 @@ set(APP_SOURCES
     src/FileModule.cpp
     src/MoreIntrinsics.cpp
     src/HttpModule.cpp
+    src/JoystickModule.cpp
     src/InterpModule.cpp
     src/Sandbox.cpp
     src/HostMap.cpp

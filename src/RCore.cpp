@@ -17,6 +17,7 @@
 #include "Profiler.h"
 #include "Sandbox.h"
 #include "InterpModule.h"
+#include "JoystickModule.h"
 #include "rlgl.h"
 #include <cctype>
 #include <cstdarg>
@@ -978,6 +979,7 @@ void EndFrame() {
 		StepTrustedInterpreter();   // nothing to run; clears a stale env.modal
 	}
 	EndDrawing();
+	UpdateJoysticks();   // EndDrawing polled raylib's input; the joystick module's too
 }
 
 //--------------------------------------------------------------------------------
@@ -3205,6 +3207,7 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		return IntrinsicResult::Null;
 	#endif
 		PollInputEvents();
+		UpdateJoysticks();
 		return IntrinsicResult::Null;
 	});
 	raylibModule.SetValue("PollInputEvents", WithNote(i,

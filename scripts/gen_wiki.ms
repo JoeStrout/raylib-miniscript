@@ -233,6 +233,7 @@ sectionConfig["Global Intrinsics"] = ["globals",    "global",     "src/MoreIntri
 sectionConfig["file module"]       = ["file",       "file",       "src/FileModule.cpp",      "fileModule",      0]
 sectionConfig["FileHandle"]        = ["FileHandle", "FileHandle", "src/FileModule.cpp",      "fileHandleClass", 0]
 sectionConfig["http module"]       = ["http",       "http",       "src/HttpModule.cpp",      "httpMap",         0]
+sectionConfig["joystick module"]   = ["joystick",   "joystick",   "src/JoystickModule.cpp",  "joystickMap",     0]
 sectionConfig["RawData"]           = ["RawData",    "RawData",    "src/RawData.cpp",         "rawDataClass",    0]
 sectionConfig["Matrix"]            = ["Matrix",     "Matrix",     "src/MatrixClass.cpp",     "matrixClass",     0]
 sectionConfig["physicsCore"]       = ["physicsCore", "physicsCore", "src/PhysicsCore.cpp",   "physicsModule",   0]
