@@ -24,6 +24,9 @@
 #include <emscripten/fetch.h>
 #else
 #include <cstdlib>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>	// (for _NSGetExecutablePath)
+#endif
 #ifndef _WIN32
 extern "C" {
 	// list of environment variables provided by C standard library:
@@ -227,6 +230,40 @@ static const char* FindPathSep(const char* entry) {
 		if (!driveLetter) return p;
 	}
 	return nullptr;
+}
+
+// If we were launched through a symlink to the executable, get the directory
+// containing the real one; otherwise, return an empty string.
+//
+// This matters only on macOS, where MS_EXE_DIR is then the directory of the
+// symlink.  On Linux, it comes from /proc/self/exe, which is already resolved.
+static String GetSymlinkedExeDir() {
+#ifdef __APPLE__
+	uint32_t size = 0;
+	_NSGetExecutablePath(nullptr, &size);	// (just gets the needed size)
+	std::string path(size, '\0');
+	if (_NSGetExecutablePath(&path[0], &size) != 0) return String();
+	path.resize(strlen(path.c_str()));
+	size_t slash = path.rfind('/');
+	if (slash == std::string::npos) return String();
+
+	// Compare the directory of the resolved executable to the resolved directory
+	// of the path as given.  These differ only if the last step is a symlink to
+	// somewhere else; symlinks earlier in the path don't matter.
+	char* realExe = realpath(path.c_str(), nullptr);
+	char* givenDir = realpath(path.substr(0, slash + 1).c_str(), nullptr);
+	std::string result;
+	if (realExe && givenDir) {
+		std::string realDir(realExe);
+		realDir.resize(realDir.rfind('/'));
+		if (realDir != givenDir) result = realDir;
+	}
+	free(realExe);
+	free(givenDir);
+	return String(result.c_str());
+#else
+	return String();
+#endif
 }
 
 // Import directories, frozen at the moment the sandbox latches.
@@ -1072,10 +1109,18 @@ void AddMoreIntrinsics() {
 	// Set the default import search path (variables are expanded at import time),
 	// unless the user already set MS_IMPORT_PATH in the environment.
 	if (envMapRef().Lookup(String("MS_IMPORT_PATH"), Value::emptyString).ToString().empty()) {
-		setEnvVar("MS_IMPORT_PATH",
+		String importPath(
 			"$MS_SCRIPT_DIR" PATH_SEP_STR
 			"$MS_SCRIPT_DIR/lib" PATH_SEP_STR
 			"$MS_EXE_DIR/assets/lib");
+		// When launched through a symlink, also search beside the real executable,
+		// where the standard libraries are.  This goes last, so that a project's
+		// own libraries (beside the symlink) are still found first.
+		String realExeDir = GetSymlinkedExeDir();
+		if (!realExeDir.empty()) {
+			importPath = importPath + PATH_SEP_STR + realExeDir + "/assets/lib";
+		}
+		setEnvVar("MS_IMPORT_PATH", importPath.c_str());
 	}
 }
 
