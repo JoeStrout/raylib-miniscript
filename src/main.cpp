@@ -233,7 +233,7 @@ static void MountDisksAtBoot(const char* scriptPath, bool readHostOptions = true
 //--------------------------------------------------------------------------------
 
 void InitMiniScript() {
-	MiniScript::hostVersion = "0.9";
+	MiniScript::hostVersion = "1.0";
 	MiniScript::hostName = "raylib-miniscript";
 	MiniScript::hostInfo = "https://github.com/JoeStrout/raylib-miniscript";
 #ifdef PLATFORM_WEB
