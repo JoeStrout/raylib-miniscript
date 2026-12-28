@@ -83,13 +83,17 @@ void LoadHostOptions(const String& payloadDir);
 // A shipped image therefore behaves like a default disk: what the user picks
 // replaces it, and unmounting that brings it back next run.  Call after
 // LoadHostOptions and after the payload mounts, and before the boot script
-// runs.  On web this may wait (through ASYNCIFY) for an image to be fetched or
-// for browser storage to load.
+// runs, and not until ReadyToMountAtBoot() returns true.  On web this freezes the
+// page while an image that is not in the file package is fetched.
 //
 // Command-line disks are written to preferences, like any other choice of the
 // user's (some users, especially on Linux, pick their disks this way every
 // time), except under --ignore-prefs, which leaves preferences untouched.
 void MountAtBoot();
+
+// Whether MountAtBoot can run yet: false on web while the browser storage that
+// holds the default disk is still loading (see hostpaths::StorageReady).
+bool ReadyToMountAtBoot();
 
 // Command line, parsed by main before anything else here.  Our own options are
 // recognized wherever they appear; the first argument that is not ours is the

@@ -645,7 +645,8 @@ archive, relative to the payload directory, to mount read-only as `/usr` or
 `ZipBackend::FromBytes`. On web the file comes from the package if it is there,
 and otherwise is fetched from the server beside it (`FetchFile` in
 `loadfile.cpp`), so a large disk need not be in the package. The fetch happens
-in `main()`, before the boot script exists, and waits through ASYNCIFY. These
+at the start of the first `MainLoop` call, before the boot script runs, and
+freezes the page until it is done (it is a synchronous request). These
 keys work on desktop too, and that is where they are tested: a host that ships
 a read-only disk wants the same thing on both. Precedence is
 `-usr`, then preferences, then `usrImage`, then `defaultDisk`, so a shipped image
@@ -660,9 +661,11 @@ page.
 `hostpaths::AppDataDir()` is `/appdata/<appId>`, a MEMFS directory with
 emscripten's IDBFS mounted on it (`-lidbfs.js`). IDBFS names its database after
 the mount point, which is why the appId is in the path: two applications on one
-origin get separate storage. The first call mounts it and waits for
-`FS.syncfs(true)` to load the last session's contents, so nothing reads the
-directory before it holds them. An application that never asks for its data
+origin get separate storage. The first call to
+`hostpaths::StorageReady()` mounts it and starts `FS.syncfs(true)`, which loads
+the last session's contents, and nothing reads the directory until that is done:
+`MainLoop` holds the boot script if there is a `defaultDisk`, and
+`file.mountAppData` returns a partial result until then. An application that never asks for its data
 directory never opens IndexedDB. If the browser refuses storage (some private
 modes do), the directory still exists for the session and the console says so.
 
@@ -734,12 +737,12 @@ the image (which itself sees the imported module), work. `fs_tests` 264/264,
 **Not verified: any of it on web.** There was no emsdk in this session, so the
 web build was not compiled. Web-only code to check first:
 
-- `hostpaths_mount_storage` / `hostpaths_sync_storage` (`EM_ASYNC_JS`/`EM_JS`
+- `hostpaths_mount_storage` / `hostpaths_sync_storage` (`EM_JS`
   in `src/HostPaths.cpp`), and whether IDBFS is reachable from them;
 - `-lidbfs.js` in `CMakeLists.txt`;
 - `FetchFile` in `src/loadfile.cpp`;
 - `LoadHostOptions` reading through `LoadFileText` on web, and the boot order in
-  `main.cpp` with ASYNCIFY waits before `emscripten_set_main_loop`;
+  `main.cpp` (the first `MainLoop` calls wait for browser storage);
 - drops on web (that emscripten's GLFW delivers MEMFS paths, and the drop
   position);
 - the sandboxed branches of the web `import` and `run`.

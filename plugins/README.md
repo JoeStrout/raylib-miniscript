@@ -131,21 +131,20 @@ IIFE so its variables don't leak into the global scope:
 // web/mything.js
 (function () {
     var things = {};
-    Module['mythingOpen'] = function (url) { /* ... return a Promise or a value ... */ };
+    Module['mythingOpen'] = function (url) { /* ... start opening it, and return an id at once ... */ };
     Module['mythingClose'] = function (id) { /* ... */ };
 })();
 ```
 
-The C++ side calls those functions with `EM_JS` (synchronous) or `EM_ASYNC_JS` (waits for a Promise),
-guarded by `#ifdef PLATFORM_WEB`.  Check that the function exists, so a missing or failed script
+The C++ side calls those functions with `EM_JS`, guarded by `#ifdef PLATFORM_WEB`.  Check that the function exists, so a missing or failed script
 degrades instead of throwing:
 
 ```cpp
 #ifdef PLATFORM_WEB
 #include <emscripten.h>
-EM_ASYNC_JS(int, WebOpen, (const char* urlPtr), {
+EM_JS(int, WebOpen, (const char* urlPtr), {
     if (!Module.mythingOpen) return 0;
-    return await Module.mythingOpen(UTF8ToString(urlPtr));
+    return Module.mythingOpen(UTF8ToString(urlPtr));
 });
 EM_JS(void, WebClose, (int id), {
     if (Module.mythingClose) Module.mythingClose(id);
@@ -162,10 +161,9 @@ Notes:
 - The file is not minified or checked by CMake; a syntax error breaks the whole page, so test the web build.
 - The `LINK_DEPENDS` line makes the web build relink when the file changes (Makefile and Ninja generators);
   without it, CMake wouldn't notice an edit to the `.js`.
-- `EM_ASYNC_JS` suspends the whole wasm call stack until its Promise resolves (the web build uses
-  `-sASYNCIFY`), so the frame loop stops meanwhile.  That is fine for a quick fetch, but never use it
-  for anything that waits on the user (a purchase dialog, a rewarded ad): the game would freeze.  For
-  those, keep the async model the same as on desktop: JS starts the flow and returns at once, pushes
+- `EM_ASYNC_JS` and `emscripten_sleep` don't work: C++ can't wait for JavaScript, since the web build
+  doesn't use `-sASYNCIFY` (it made the interpreter slow, and crashed iOS Safari).  For anything that
+  takes time, keep the async model the same as on desktop: JS starts the flow and returns at once, pushes
   the result onto its own array when done, your update hook drains that array with a plain `EM_JS`
   call into a `PluginEventQueue`, and scripts `poll` it as they would natively.
 

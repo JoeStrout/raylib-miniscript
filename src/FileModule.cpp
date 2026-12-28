@@ -26,6 +26,7 @@
 #include "RawData.h"
 #include "FileSystem.h"
 #include "UserDisks.h"
+#include "HostPaths.h"
 #include "MoreIntrinsics.h"
 #include "macros.h"
 
@@ -551,6 +552,11 @@ static void RemoveMountFunctions(Value module) {
 // only, which is exactly what a file picker would show.
 
 static IntrinsicResult intrinsic_mountAppData(Context context, IntrinsicResult partialResult) {
+	if (!hostpaths::StorageReady()) {
+		// On web, the browser is still loading what the last session left.
+		context.vm.yielding = true;
+		return IntrinsicResult(Value::Null, false);
+	}
 	String mountName = context.GetVar("mountName").ToString();
 	String folderName = context.GetVar("folderName").ToString();
 	return IntrinsicResult(Value::Truth(userdisks::MountAppData(mountName, folderName)));

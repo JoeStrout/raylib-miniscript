@@ -323,10 +323,22 @@ void RunScript() {
 
 static void Restart();   // see "Teardown and restart" below
 
+#ifdef PLATFORM_WEB
+static bool bootDisksMounted = false;
+#endif
+
 void MainLoop() {
 #ifdef PLATFORM_WEB
 	// The browser calls this at the display's refresh rate, whatever that is.
 	if (!StartWebTick()) return;	// the next frame isn't due yet
+
+	// The boot script never runs before its disks exist, and those may have to
+	// wait for browser storage, which loads only between calls.
+	if (!bootDisksMounted) {
+		if (!userdisks::ReadyToMountAtBoot()) return;
+		userdisks::MountAtBoot();
+		bootDisksMounted = true;
+	}
 #endif
 
 	// Writes the last slice made through a real path raylib was handed
@@ -577,9 +589,10 @@ int main(int argc, char *argv[]) {
 	MountDisksAtBoot(scriptPath);
 #else
 	// The file package, if any, is already loaded: emscripten holds main()
-	// until it is.  Fetching hostopts.txt or a disk image waits here, through
-	// ASYNCIFY, so the boot script never runs before its disks exist.
-	MountDisksAtBoot("assets/main.ms");
+	// until it is.  The user disks are left to MainLoop, which can wait for
+	// browser storage.
+	MountAppPayload("assets/main.ms");
+	userdisks::LoadHostOptions(PayloadDir("assets/main.ms"));
 #endif
 
 	// Initialize MiniScript

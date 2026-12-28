@@ -7,8 +7,9 @@
 // They are the reason a loader can read from a mount that has no real file
 // (see fs::LoaderPath), and, once sandboxed, the check that keeps a loader
 // which follows references inside the mounted disks (fs::IsContainedHostPath).
-// On web they also read the in-memory file system first and fetch() only when
-// no file package is loaded.
+// On web they also read the in-memory file system first, and request the file
+// from the server (freezing the page meanwhile) only when no file package is
+// loaded.
 //
 
 #ifndef LOADFILE_H
@@ -38,7 +39,7 @@ bool WebPackageLoaded();
 unsigned char* ReadMemFile(const char* path, int* size);
 
 // Fetch a file from the server the page came from, whether or not a file
-// package is loaded, waiting for it through ASYNCIFY.  Returns a malloc'd
+// package is loaded.  The page is frozen until it arrives.  Returns a malloc'd
 // buffer (with one extra NUL byte, as ReadMemFile) and sets *size, or nullptr.
 // For host use at boot -- a disk image too large to want in the package --
 // never for a script-supplied path.

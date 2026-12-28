@@ -487,6 +487,11 @@ static bool MountDefaultDisk() {
 	return MountHostPath("usr", String(full.c_str()), /*remember*/ false);
 }
 
+bool ReadyToMountAtBoot() {
+	// Only a default disk lives there; without one, leave the storage alone.
+	return defaultDiskName().empty() || hostpaths::StorageReady();
+}
+
 void MountAtBoot() {
 	// A disk named on the command line is the user's choice like any other, so
 	// it is remembered -- unless this run was told to leave preferences alone.

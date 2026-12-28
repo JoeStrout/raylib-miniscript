@@ -14,44 +14,55 @@
 #ifdef PLATFORM_WEB
 
 #include <emscripten.h>
-#include <emscripten/fetch.h>
 #include <cstring>
 #include <cstdlib>
 #include <stdio.h>
 #include <sys/stat.h>
 
-EM_ASYNC_JS(unsigned char*, fetchData, (const char *_url, int *_size), {
-	const url = UTF8ToString(_url);
-	return await fetch(url).then(async (response)=>{
-		if (response.status!==200) {
-			console.warn(`LoadFileData: Failed loading ${url} (${response.status} ${response.statusText})`);
-			return 0; // nullptr
+// Get a file from the server, waiting for it.  Returns a malloc'd buffer with
+// one extra NUL byte after the data, or 0.
+//
+// This is a synchronous request: the page is frozen until it is done.  The
+// alternative, suspending the wasm stack with ASYNCIFY, instruments the
+// interpreter's main loop, and optimizing the result took Safari over a
+// gigabyte, which crashed the page on iOS (GitHub #18).  A page that loads a
+// file package never gets here.
+//
+// A synchronous request may not ask for an ArrayBuffer, only text; so we ask
+// for a charset that maps each byte to one character (0x80-0xFF to U+F780-F7FF).
+EM_JS(unsigned char*, fetchSync, (const char* urlPtr, int* sizePtr), {
+	const url = UTF8ToString(urlPtr);
+	const xhr = new XMLHttpRequest();
+	try {
+		xhr.open('GET', url, false);
+		xhr.overrideMimeType('text/plain; charset=x-user-defined');
+		xhr.send();
+	} catch (e) {
+		console.warn(`Failed loading ${url} (${e})`);
+		return 0;
+	}
+	if (xhr.status !== 200) {
+		console.warn(`Failed loading ${url} (${xhr.status} ${xhr.statusText})`);
+		return 0;
+	}
+	const text = xhr.responseText;
+	let bytes = new Uint8Array(text.length);
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c > 0x7F && (c < 0xF780 || c > 0xF7FF)) {
+			// A byte order mark overrides the charset we asked for: this is
+			// UTF-8 text, already decoded (and without its mark).
+			bytes = new TextEncoder().encode(text);
+			break;
 		}
-		const buffer = await response.arrayBuffer();
-		let size = buffer.byteLength;
-		// set the size variable
-		(new Int32Array(HEAP8.buffer, _size))[0] = size;
-		// allocate a buffer and copy the response into it
-		let ptr = Module._malloc(size);
-		(new Uint8Array(HEAP8.buffer, ptr, size)).set(new Uint8Array(buffer, 0, size));
-		return ptr;
-	});
-});
-
-EM_ASYNC_JS(char*, fetchText, (const char *_url), {
-	const url = UTF8ToString(_url);
-	return await fetch(url).then(async (response)=>{
-		if (response.status!==200) {
-			console.warn(`LoadFileText: Failed loading ${url} (${response.status} ${response.statusText})`);
-			return 0; // nullptr
-		}
-		const text = await response.text();
-		let size = lengthBytesUTF8(text)+1; // null terminator
-		// allocate a buffer and copy the response into it
-		let ptr = Module._malloc(size);
-		stringToUTF8(text, ptr, size);
-		return ptr;
-	});
+		bytes[i] = c & 0xFF;
+	}
+	const ptr = _malloc(bytes.length + 1);
+	if (!ptr) return 0;
+	HEAPU8.set(bytes, ptr);
+	HEAPU8[ptr + bytes.length] = 0;
+	HEAP32[sizePtr >> 2] = bytes.length;
+	return ptr;
 });
 
 bool WebPackageLoaded() {
@@ -80,17 +91,11 @@ unsigned char* ReadMemFile(const char* path, int* size) {
 
 unsigned char* FetchFile(const char* url, int* size) {
 	*size = 0;
-	unsigned char* fetched = fetchData(url, size);
-	if (fetched == nullptr) return nullptr;
-	// fetchData's buffer is exactly *size bytes; callers expect a NUL after it.
-	unsigned char* data = (unsigned char*)realloc(fetched, (size_t)*size + 1);
-	if (data == nullptr) { free(fetched); *size = 0; return nullptr; }
-	data[*size] = '\0';
-	return data;
+	return fetchSync(url, size);
 }
 
 // The package first, then the network; with a package loaded, a missing file
-// is just missing.  (Plain C++, so a packaged read never unwinds asyncify.)
+// is just missing.
 //
 // Once sandboxed, never the network: every disk lives in the in-memory file
 // system or in memory, so a path that reaches here and is not in it is simply
@@ -100,14 +105,15 @@ static unsigned char* DefaultLoadFileData(const char* path, int* size) {
 	unsigned char* data = ReadMemFile(path, size);
 	if (data != nullptr) return data;
 	if (WebPackageLoaded() || fs::IsSandboxed()) { *size = 0; return nullptr; }
-	return fetchData(path, size);
+	return FetchFile(path, size);
 }
 
 static char* DefaultLoadFileText(const char* path) {
 	unsigned char* data = ReadMemFile(path, nullptr);
 	if (data != nullptr) return (char*)data;
 	if (WebPackageLoaded() || fs::IsSandboxed()) return nullptr;
-	return fetchText(path);
+	int size;
+	return (char*)FetchFile(path, &size);
 }
 
 #endif // PLATFORM_WEB

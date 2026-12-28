@@ -130,33 +130,39 @@ bool EnsureDir(const String& path) {
 
 #ifdef PLATFORM_WEB
 
-// Make `path` in the in-memory file system, mount IDBFS on it, and wait for
-// IndexedDB's copy to be loaded into it.  Returns 2 if the directory is backed
-// by browser storage, 1 if it exists but will last only this session (IDBFS
-// not linked in, or the browser refused storage), 0 if it could not be made.
+// Make `path` in the in-memory file system, mount IDBFS on it, and start
+// loading IndexedDB's copy into it.  hostpaths_storage_state then gives -1
+// while that is under way, and after it 2 if the directory is backed by browser
+// storage, 1 if it exists but will last only this session (IDBFS not linked in,
+// or the browser refused storage), 0 if it could not be made.
 // IDBFS names its database after the mount point, which is why the appId is
 // in the path: two applications on one origin get two databases.
-EM_ASYNC_JS(int, hostpaths_mount_storage, (const char* pathPtr), {
+EM_JS(void, hostpaths_mount_storage, (const char* pathPtr), {
+	const done = (state) => { Module.hostpathsStorageState = state; };
+	Module.hostpathsStorageState = -1;
 	const path = UTF8ToString(pathPtr);
 	try { FS.mkdirTree(path); }
-	catch (e) { console.warn(`[hostpaths] could not create ${path}: ${e}`); return 0; }
+	catch (e) { console.warn(`[hostpaths] could not create ${path}: ${e}`); return done(0); }
 	const idbfs = (typeof IDBFS !== 'undefined') ? IDBFS
 	            : (FS.filesystems ? FS.filesystems.IDBFS : undefined);
 	if (!idbfs) {
 		console.warn('[hostpaths] IDBFS is not linked in; app data lasts only this session');
-		return 1;
+		return done(1);
 	}
 	try { FS.mount(idbfs, {}, path); }
-	catch (e) { console.warn(`[hostpaths] could not mount browser storage: ${e}`); return 1; }
-	const err = await new Promise((resolve) => FS.syncfs(true, resolve));
-	if (err) {
-		console.warn(`[hostpaths] browser storage unavailable (${err}); app data lasts only this session`);
-		try { FS.unmount(path); FS.mkdirTree(path); } catch (e) {}
-		return 1;
-	}
-	Module.hostpathsStorageMounted = true;
-	return 2;
+	catch (e) { console.warn(`[hostpaths] could not mount browser storage: ${e}`); return done(1); }
+	FS.syncfs(true, (err) => {
+		if (err) {
+			console.warn(`[hostpaths] browser storage unavailable (${err}); app data lasts only this session`);
+			try { FS.unmount(path); FS.mkdirTree(path); } catch (e) {}
+			return done(1);
+		}
+		Module.hostpathsStorageMounted = true;
+		done(2);
+	});
 });
+
+EM_JS(int, hostpaths_storage_state, (), { return Module.hostpathsStorageState; });
 
 // Copy the in-memory file system out to IndexedDB.
 //
@@ -192,15 +198,30 @@ void (*HostWriteHook())() { return &SyncStorage; }
 
 String HomeDir() { return String(); }
 
-String AppDataDir() {
-	static int state = -1;    // -1 not yet asked; else hostpaths_mount_storage's answer
-	std::string dir = std::string("/appdata/") + AppId().c_str();
-	if (state < 0) {
-		state = hostpaths_mount_storage(dir.c_str());
-		if (state == 2) fprintf(stderr, "[hostpaths] app data in browser storage at %s\n", dir.c_str());
+static int storageState = -1;    // hostpaths_storage_state's answer, once settled
+
+static std::string StorageDir() { return std::string("/appdata/") + AppId().c_str(); }
+
+bool StorageReady() {
+	if (storageState >= 0) return true;
+	static bool started = false;
+	std::string dir = StorageDir();
+	if (!started) {
+		started = true;
+		hostpaths_mount_storage(dir.c_str());
 	}
-	if (state == 0) return String();
-	return String(dir.c_str());
+	storageState = hostpaths_storage_state();
+	if (storageState == 2) fprintf(stderr, "[hostpaths] app data in browser storage at %s\n", dir.c_str());
+	return storageState >= 0;
+}
+
+String AppDataDir() {
+	if (!StorageReady()) {
+		fprintf(stderr, "[hostpaths] app data asked for before browser storage was ready\n");
+		return String();
+	}
+	if (storageState == 0) return String();
+	return String(StorageDir().c_str());
 }
 
 String PrefsPath() { return String(); }
@@ -214,6 +235,8 @@ String VolumesDir() { return String(); }
 #else // desktop
 
 void (*HostWriteHook())() { return nullptr; }
+
+bool StorageReady() { return true; }
 
 //--------------------------------------------------------------------------------
 // The directories themselves

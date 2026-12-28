@@ -66,15 +66,15 @@ It shows a flame graph above a table of functions. Each bar in the flame graph i
 
 ## Web build
 
-`scripts/build-web.sh` builds `build/web/raylib-miniscript.{html,js,wasm}` (needs Emscripten).  The page loads `assets/main.ms` and every other file the game reads (images, sounds, shaders, imported modules) with `fetch()`, one request each.
+`scripts/build-web.sh` builds `build/web/raylib-miniscript.{html,js,wasm}` (needs Emscripten).  The page loads `assets/main.ms` and every other file the game reads (images, sounds, shaders, imported modules) from the server, one request each.  Except for the main script and imports, the page freezes while each file downloads: unnoticeable for small files on a local server, but not for big ones over the internet.
 
-For a game with many files, you can instead bundle them into an Emscripten **file package**: one `game.data` file the page downloads in a single request and unpacks into memory before the engine starts.  After a web build, run
+To avoid that, and to start faster, bundle your files into an Emscripten **file package**: one `game.data` file the page downloads in a single request and unpacks into memory before the engine starts.  Most published games should use one.  After a web build, run
 
 ```
 scripts/package-web.sh
 ```
 
-which packages `assets/` into `build/web/game.data` (plus its loader, `game.data.js`) and adds the loader to `build/web/raylib-miniscript.html`.  Run it again after each web build, since the build rewrites the page.  With a package loaded, *every* file comes from the package, and a file that isn't in it is simply not found.  See [Publishing to the Web](https://github.com/JoeStrout/raylib-miniscript/wiki/Publishing-to-the-Web) in the wiki for the details, and for when to use a package.
+which packages `assets/` into `build/web/game.data` (plus its loader, `game.data.js`) and adds the loader to `build/web/raylib-miniscript.html`.  Run it again after each web build, since the build rewrites the page.  With a package loaded, *every* file comes from the package, and a file that isn't in it is simply not found.  See [Publishing to the Web](https://github.com/JoeStrout/raylib-miniscript/wiki/Publishing-to-the-Web) in the wiki for the details, how the two ways compare, and how to load loose files gracefully.
 
 ### Updating the live demo
 

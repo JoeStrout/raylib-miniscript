@@ -142,9 +142,15 @@ if(EMSCRIPTEN)
     #---------------------------------------------------------------------------
     # -O2, and no -fexceptions: with it, Emscripten implements C++ exceptions
     # in JavaScript, wrapping every call that might throw -- the dominant cost
-    # of running a bytecode VM.  (-fwasm-exceptions would avoid that, but
-    # ASYNCIFY, which the web file loaders need, can't handle it.)  Without
-    # exceptions a throw aborts, so nothing on web may rely on catching one.
+    # of running a bytecode VM.  Without exceptions a throw aborts, so nothing
+    # on web may rely on catching one.
+    #
+    # And no -sASYNCIFY, for a similar reason.  It rewrites everything that can
+    # be on the stack during a wait, including the VM's main loop, which made
+    # scripts over twice as slow in Safari, and took its optimizer more than a
+    # gigabyte, crashing the page on iOS.  So C++ here can't wait for JavaScript
+    # (EM_ASYNC_JS, emscripten_sleep): an intrinsic that must wait returns a
+    # partial result and is called again, as `import` and `http` do.
     target_compile_options(raylib-miniscript PRIVATE
         -O2
         -Wall
@@ -156,9 +162,12 @@ if(EMSCRIPTEN)
         # raylib is built for GRAPHICS_API_OPENGL_ES3 (see cmake/raylib.cmake)
         -sUSE_WEBGL2=1
         -sMIN_WEBGL_VERSION=2
-        -sASYNCIFY
         -sFETCH=1
         -sALLOW_MEMORY_GROWTH=1
+        # Keep the heap an ordinary ArrayBuffer.  Emscripten 6.0.2 makes it a
+        # resizable one by default, which WebGL rejects (texture uploads fail);
+        # it is off by default in other releases.
+        -sGROWABLE_ARRAYBUFFERS=0
         -sTOTAL_MEMORY=67108864
         -sSTACK_SIZE=5242880
         -sFORCE_FILESYSTEM=1

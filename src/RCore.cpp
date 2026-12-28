@@ -44,25 +44,50 @@ EM_JS(void, _SetWindowTitle_Web, (const char *title), {
 });
 
 // Helper: Set window icon (web version updates favicon)
-EM_ASYNC_JS(void, _SetWindowIcon_Web, (unsigned char *data, long size), {
-	await new Promise((resolve, reject)=>{
-		const _data = new Uint8Array(HEAP8.buffer, data, size);
-		const blob = new Blob([_data], {type:"image/png"});
-		const reader = new FileReader();
-		reader.onloadend = () => {
-			const dataURL = reader.result;
-			let link = document.querySelector('link[rel="icon"]');
-			if (link===null) {
-				link = document.createElement("link");
-				link.setAttribute("rel", "icon");
-				document.head.appendChild(link);
-			}
-			link.href = dataURL;
-			resolve();
-		};
-		reader.onerror = reject;
-		reader.readAsDataURL(blob);
-	});
+EM_JS(void, _SetWindowIcon_Web, (unsigned char *data, long size), {
+	// (Blob copies the data, so the caller may free it.)
+	const blob = new Blob([new Uint8Array(HEAP8.buffer, data, size)], {type:"image/png"});
+	const reader = new FileReader();
+	reader.onloadend = () => {
+		let link = document.querySelector('link[rel="icon"]');
+		if (link===null) {
+			link = document.createElement("link");
+			link.setAttribute("rel", "icon");
+			document.head.appendChild(link);
+		}
+		link.href = reader.result;
+	};
+	reader.readAsDataURL(blob);
+});
+
+// Reading the clipboard takes the browser a while (it may ask the user first),
+// so: start a read, which returns its id; poll until it is done; then take the
+// text, malloc'd, or 0 if there is none or the browser refused.
+EM_JS(int, clipboardStartRead, (), {
+	const reads = Module.clipboardReads = Module.clipboardReads || {next: 1};
+	const id = reads.next++;
+	reads[id] = {done: false, text: ""};
+	const finish = (text) => { reads[id] = {done: true, text: text}; };
+	if (!navigator.clipboard || !navigator.clipboard.readText) {
+		console.warn("Reading the clipboard requires HTTPS or localhost");
+		finish("");
+	} else {
+		navigator.clipboard.readText().then(finish, (e) => {
+			console.warn(`Could not read the clipboard (${e})`);
+			finish("");
+		});
+	}
+	return id;
+});
+EM_JS(int, clipboardReadDone, (int id), { return Module.clipboardReads[id].done ? 1 : 0; });
+EM_JS(char*, clipboardTakeText, (int id), {
+	const text = Module.clipboardReads[id].text;
+	delete Module.clipboardReads[id];
+	if (!text) return 0;
+	const size = lengthBytesUTF8(text) + 1;
+	const ptr = _malloc(size);
+	if (ptr) stringToUTF8(text, ptr, size);
+	return ptr;
 });
 #endif
 
@@ -3075,7 +3100,17 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		glfwSetErrorCallback(raylibHandler);
 		return IntrinsicResult(text);
 	#else
-		return IntrinsicResult(GetClipboardText());
+		// Not raylib's GetClipboardText, which needs ASYNCIFY to wait.
+		int id = partialResult.Done() ? clipboardStartRead() : partialResult.result.IntValue();
+		if (!clipboardReadDone(id)) {
+			context.vm.yielding = true;
+			return IntrinsicResult(Value(id), false);
+		}
+		char* text = clipboardTakeText(id);
+		if (text == nullptr) return IntrinsicResult::Null;
+		String result(text);
+		free(text);
+		return IntrinsicResult(result);
 	#endif
 	});
 	raylibModule.SetValue("GetClipboardText", WithNote(i,

@@ -51,13 +51,19 @@ String HomeDir();
 //   Web      /appdata/<appId>, a directory backed by IndexedDB (IDBFS)
 // Not created by this call on desktop; see EnsureDir.
 //
-// On web the first call mounts the browser storage there and waits for its
-// contents to load (asynchronously, through ASYNCIFY), so nothing reads the
-// directory before it holds what the last session left.  An application that
+// On web the browser storage must be loaded first, so that nothing reads the
+// directory before it holds what the last session left: call this only once
+// StorageReady() returns true (until then it is empty).  An application that
 // never asks for its data directory never touches IndexedDB at all.  If the
 // browser refuses storage (some private-browsing modes do), the directory is
 // still there but lasts only for this session, and the host log says so.
 String AppDataDir();
+
+// Whether AppDataDir (and DocumentsDir) can be used yet.  On web, the first call
+// starts loading the browser storage, which finishes only after control returns
+// to the browser; so poll this once per frame, never in a loop.  Always true on
+// desktop.
+bool StorageReady();
 
 // Where preferences live: prefs.txt inside AppDataDir.  Putting it there rather
 // than in ~/Library/Preferences avoids the macOS plist machinery (and its
