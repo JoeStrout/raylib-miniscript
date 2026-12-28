@@ -15,6 +15,7 @@
 #include "miniscript.h"
 #include "macros.h"
 #include "Profiler.h"
+#include "FramePacer.h"
 #include "Sandbox.h"
 #include "InterpModule.h"
 #include "JoystickModule.h"
@@ -739,8 +740,25 @@ void CloseOpenFrame() {
 	SetDrawingActive(false);
 }
 
+#ifdef PLATFORM_WEB
+static FramePacer framePacer;
+
+static double PacerTime() { return emscripten_get_now() / 1000.0; }
+
+bool StartWebTick() { return framePacer.StartTick(PacerTime()); }
+#endif
+
+void SetFrameRateTarget(int fps) {
+#ifdef PLATFORM_WEB
+	// raylib itself is left with no target, so that EndDrawing doesn't wait.
+	framePacer.SetTargetFPS(fps);
+#else
+	SetTargetFPS(fps);
+#endif
+}
+
 void ResetRaylibSettings() {
-	SetTargetFPS(60);
+	SetFrameRateTarget(kDefaultTargetFPS);
 	SetExitKey(KEY_ESCAPE);
 	SetTraceLogLevel(LOG_INFO);
 	SetShapesTexture(Texture2D{}, Rectangle{});
@@ -980,6 +998,11 @@ void EndFrame() {
 	} else if (HasTrustedInterpreter()) {
 		StepTrustedInterpreter();   // nothing to run; clears a stale env.modal
 	}
+#ifdef PLATFORM_WEB
+	double wait = framePacer.WaitBeforeFrameEnd(PacerTime());
+	if (wait > 0) WaitTime(wait);
+	framePacer.FrameEnded(PacerTime());
+#endif
 	EndDrawing();
 	UpdateJoysticks();   // EndDrawing polled raylib's input; the joystick module's too
 }
@@ -1724,11 +1747,11 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 	i = Intrinsic::Create("");
 	i.AddParam("fps");
 	i.set_Code(INTRINSIC_LAMBDA {
-		SetTargetFPS(context.GetArg(0).IntValue());
+		SetFrameRateTarget(context.GetArg(0).IntValue());
 		return IntrinsicResult::Null;
 	});
 	raylibModule.SetValue("SetTargetFPS", WithNote(i,
-		"Set target FPS (maximum)"));
+		"Set target FPS (maximum); default 60.  Use 0 for no limit (on web, the display's refresh rate)"));
 
 	i = Intrinsic::Create("");
 	i.set_Code(INTRINSIC_LAMBDA {

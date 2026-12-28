@@ -311,6 +311,7 @@ void RunScript() {
 	PluginsReset();
 	interpreter.Reset(scriptSource);
 	interpreter.Compile();
+	if (scriptState == ERRORED) return;		// compile error, already reported by PrintErr
 
 	printf("Starting script execution...\n");
 	scriptState = RUNNING;
@@ -323,6 +324,11 @@ void RunScript() {
 static void Restart();   // see "Teardown and restart" below
 
 void MainLoop() {
+#ifdef PLATFORM_WEB
+	// The browser calls this at the display's refresh rate, whatever that is.
+	if (!StartWebTick()) return;	// the next frame isn't due yet
+#endif
+
 	// Writes the last slice made through a real path raylib was handed
 	// (SaveFileText and friends) are done by now; tell the host file system.
 	fs::FlushDeferredHostWrite();
@@ -505,7 +511,7 @@ int main(int argc, char *argv[]) {
 	MiniScript::value_init_constants();  // Value::magicIsA, selfString, etc.
 	MiniScript::ErrorTypes::Init();      // error type prototypes
 
-	SetTargetFPS(60);
+	SetFrameRateTarget(kDefaultTargetFPS);
 	InitAudioDevice();
 
 	// On every platform: these are what let raylib's loaders read a disk with

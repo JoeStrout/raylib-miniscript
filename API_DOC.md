@@ -708,7 +708,7 @@
 |SetShaderValue |**shader**, **locIndex**, **value**, **uniformType**=SHADER_UNIFORM_FLOAT |Set shader uniform value. value may be a number, a list of numbers, a vector/color map, or RawData; uniformType is a SHADER_UNIFORM_* constant (default SHADER_UNIFORM_FLOAT) |
 |SetShaderValueV |**shader**, **locIndex**, **value**, **uniformType**=SHADER_UNIFORM_FLOAT, **count**=0 |Set shader uniform array value: value is a list of numbers, a list of vectors/colors, or RawData. count is the number of elements (0 means infer from the list) |
 |UnloadShader |**shader** |Unload shader from GPU memory (VRAM) |
-|SetTargetFPS |**fps** |Set target FPS (maximum) |
+|SetTargetFPS |**fps** |Set target FPS (maximum); default 60.  Use 0 for no limit (on web, the display's refresh rate) |
 |GetFrameTime | |Get time in seconds for last frame drawn (delta time) |
 |GetTime | |Get elapsed time in seconds since InitWindow() |
 |GetFPS | |Get current FPS (averaged over recent frames) |

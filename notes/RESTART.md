@@ -283,7 +283,7 @@ script runs, and restore it: both the process environment and the map.
 Things a script can set through raylib that outlive it, back to what the host
 gives a fresh script:
 
-- frame pacing: `SetTargetFPS(60)` (as `main()` does)
+- frame pacing: `SetFrameRateTarget(kDefaultTargetFPS)` (as `main()` does)
 - input: `SetExitKey(KEY_ESCAPE)`, `ShowCursor`, `EnableCursor`,
   `SetMouseCursor(MOUSE_CURSOR_DEFAULT)`, `SetMouseOffset(0, 0)`,
   `SetMouseScale(1, 1)`, `SetGesturesEnabled` (all)

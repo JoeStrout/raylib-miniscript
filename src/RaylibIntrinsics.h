@@ -33,6 +33,16 @@ void ResetRCoreState();
 void ResetRLglState();
 void ResetRaylibSettings();
 
+// Set the target frame rate (0 for no limit).  Use this, not raylib's
+// SetTargetFPS, which makes EndDrawing wait in a busy loop on web; there, the
+// main loop must call StartWebTick, and do nothing if it returns false
+// (see FramePacer.h).
+const int kDefaultTargetFPS = 60;	// what a fresh script gets, on every platform
+void SetFrameRateTarget(int fps);
+#ifdef PLATFORM_WEB
+bool StartWebTick();
+#endif
+
 // Set once the script has called WindowShouldClose: it watches for a close
 // request itself, so the host lets it finish rather than cutting it off.
 extern bool scriptPollsWindowClose;
