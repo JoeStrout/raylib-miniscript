@@ -19,9 +19,8 @@
 
 using namespace MiniScript;
 
-static IntrinsicResult RaiseError(Context context, const char* msg) {
-	context.vm.RaiseRuntimeError(msg);
-	return IntrinsicResult::Null;
+static IntrinsicResult ErrorResult(const char* msg) {
+	return IntrinsicResult(ErrorTypes::RuntimeError(msg));
 }
 
 void AddRTexturesMethods(ValueDict& raylibModule) {
@@ -1622,7 +1621,7 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 		// C needs because an array doesn't know its length, is only a check.
 		Value kernelVal = context.GetArg(1);
 		if (kernelVal.Type() != ValueType::List) {
-			return RaiseError(context, "ImageKernelConvolution: kernel must be a list");
+			return ErrorResult("ImageKernelConvolution: kernel must be a list");
 		}
 		ValueList rows = kernelVal.GetList();
 		long rowCount = rows.Count();
@@ -1632,7 +1631,7 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 		for (long r = 0; r < rowCount; r++) {
 			Value item = rows[r];
 			if ((item.Type() == ValueType::List) != nested) {
-				return RaiseError(context, "ImageKernelConvolution: kernel must be all numbers or all lists");
+				return ErrorResult("ImageKernelConvolution: kernel must be all numbers or all lists");
 			}
 			if (!nested) {
 				kernel.push_back(item.FloatValue());
@@ -1640,7 +1639,7 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 			}
 			ValueList row = item.GetList();
 			if (row.Count() != rowCount) {
-				return RaiseError(context, "ImageKernelConvolution: a kernel given as rows must be "
+				return ErrorResult("ImageKernelConvolution: a kernel given as rows must be "
 					"square: each row as long as the number of rows");
 			}
 			for (long c = 0; c < rowCount; c++) kernel.push_back(row[c].FloatValue());
@@ -1651,7 +1650,7 @@ void AddRTexturesMethods(ValueDict& raylibModule) {
 			char msg[160];
 			snprintf(msg, sizeof(msg), "ImageKernelConvolution: kernelSize (%ld) does not match "
 				"the number of kernel values (%ld)", (long)sizeVal.IntValue(), (long)kernel.size());
-			return RaiseError(context, msg);
+			return ErrorResult(msg);
 		}
 		if (kernel.empty()) return IntrinsicResult::Null;
 

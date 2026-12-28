@@ -367,8 +367,9 @@ static void testOpenFilePersistence() {
 		f.Write(String("alpha\n"));
 		f.Write(String("beta\n"));
 		ok(f.error.empty(), "wrote two lines");
-		// Not yet on disk: the buffer flushes on close, not on write.
-		ok(!fs::Exists(String("/usr/written.txt")), "nothing persisted before close");
+		// Created on open, but the buffer flushes on close, not on write.
+		fs::FileInfo info;
+		ok(fs::GetInfo(String("/usr/written.txt"), info) && info.size == 0, "no contents persisted before close");
 		f.Close();
 	}
 	ok(fs::Exists(String("/usr/written.txt")), "persisted on close");
@@ -416,6 +417,60 @@ static void testOpenFilePersistence() {
 		ok(f.ReadToEnd(all), "readToEnd");
 		eq(all, "alpha\nbeta\n", "read everything back");
 		f.Close();
+	}
+}
+
+static void testOpenFileWriting() {
+	printf("\n-- OpenFile creation, appending, and seeking --\n");
+	fs::Resolved r;
+	String text;
+	{
+		fs::Resolve(String("/usr/nodir/x.txt"), r);
+		fs::OpenFile f(r, String("w"));
+		ok(!f.error.empty() && !f.IsOpen(), "open \"w\" in a missing folder is an error");
+	}
+	{
+		fs::Resolve(String("/sys/new.txt"), r);
+		fs::OpenFile f(r, String("a"));
+		ok(!f.error.empty(), "creating a file on a read-only disk is an error");
+	}
+	ok(fs::MakeDir(String("/usr/opendir")).empty(), "make a folder");
+	{
+		fs::Resolve(String("/usr/opendir"), r);
+		fs::OpenFile f(r, String("w"));
+		ok(!f.error.empty(), "open \"w\" on a folder is an error");
+	}
+	fs::Resolve(String("/usr/append.txt"), r);
+	{ fs::OpenFile f(r, String("a")); }
+	ok(fs::Exists(String("/usr/append.txt")), "open \"a\" creates the file");
+	{
+		fs::OpenFile f(r, String("a"));
+		f.Write(String("one"));
+		f.SetPosition(0);
+		f.Write(String("two"));
+	}
+	fs::ReadText(String("/usr/append.txt"), text);
+	eq(text, "onetwo", "append mode always writes at the end");
+	{
+		fs::OpenFile f(r, String("rw+"));
+		f.SetPosition(8);
+		ok(f.Position() == 8 && f.IsAtEnd(), "seek past the end");
+		String s;
+		ok(f.ReadToEnd(s) && s.empty(), "nothing to read there");
+		f.Write(String("X"));
+	}
+	fs::ReadText(String("/usr/append.txt"), text);
+	ok(text.sizeB() == 9 && memcmp(text.c_str(), "onetwo\0\0X", 9) == 0, "writing there fills the gap with zeros");
+	{
+		const unsigned char bad[] = { 'A', 0xFF, 'B', 0xBF };
+		fs::WriteBinary(String("/usr/bad.txt"), bad, 4);
+		fs::Resolve(String("/usr/bad.txt"), r);
+		fs::OpenFile f(r, String("r"));
+		String s;
+		ok(f.ReadChars(1, s) && strcmp(s.c_str(), "A") == 0, "read one character");
+		ok(f.ReadChars(2, s) && strcmp(s.c_str(), "\xEF\xBF\xBD" "B") == 0, "invalid UTF-8 becomes U+FFFD");
+		ok(f.ReadChars(5, s) && strcmp(s.c_str(), "\xEF\xBF\xBD") == 0, "stray continuation byte too");
+		ok(f.ReadChars(5, s) && s.empty(), "readChars at the end gives an empty string");
 	}
 }
 
@@ -598,6 +653,23 @@ static void testZipDisk() {
 	ok(fs::Exists(String("/zip/empty/moved/d.txt")), "it landed inside");
 	String err;
 	ok(!zb->Rename(String("empty"), String("empty/moved/inside"), err), "a folder cannot move into itself");
+
+	// Overwriting moves.
+	const char* disks[] = { "/usr", "/zip" };
+	for (int i = 0; i < 2; i++) {
+		String base = String(disks[i]) + "/mv";
+		fs::MakeDir(base);
+		String src = base + "/src.txt", dst = base + "/dst.txt";
+		fs::WriteText(dst, String("precious"));
+		ok(!fs::MoveOrCopy(src, dst, true, true).empty(), "move of a missing file fails");
+		ok(fs::ReadText(dst, text) && strcmp(text.c_str(), "precious") == 0, "...and leaves the target alone");
+		fs::WriteText(src, String("new"));
+		ok(fs::MoveOrCopy(src, base, true, true).empty(), "move into the folder it is already in");
+		ok(fs::Exists(src), "...leaves the file there");
+		ok(fs::MoveOrCopy(src, dst, true, true).empty(), "move onto an existing file");
+		ok(fs::ReadText(dst, text) && strcmp(text.c_str(), "new") == 0 && !fs::Exists(src), "...replaces it");
+		ok(fs::Delete(dst).empty() && fs::Delete(base).empty(), "clean up");
+	}
 
 	// Delete.
 	ok(!fs::Delete(String("/zip/empty/moved/b")).empty(), "deleting a non-empty folder refused");
@@ -1002,6 +1074,7 @@ int main() {
 	testListing();
 	testOpenFileModes();
 	testOpenFilePersistence();
+	testOpenFileWriting();
 	testUtf8Reads();
 	testMoveAndCopy();
 	testZipDisk();

@@ -502,8 +502,7 @@ static IntrinsicResult intrinsic_import(Context context, IntrinsicResult partial
 		long fetchId = (long)partialResult.result.DoubleValue();
 		auto it = activeImportFetches.find(fetchId);
 		if (it == activeImportFetches.end()) {
-			context.vm.RaiseRuntimeError("import: internal error (fetch not found)");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("import: internal error (fetch not found)"));
 		}
 
 		ImportFetchData& data = it->second;
@@ -702,8 +701,7 @@ static IntrinsicResult RunSandboxed(Context& context, String path) {
 	if (!path.EndsWith(".ms")) path += ".ms";
 	String virtualPath, source;
 	if (!fs::ResolvePath(path, virtualPath) || !fs::ReadText(virtualPath, source)) {
-		context.vm.RaiseRuntimeError("run: failed to load file: " + path);
-		return IntrinsicResult::Null;
+		return IntrinsicResult(ErrorTypes::RuntimeError("run: failed to load file: " + path));
 	}
 	UpdateScriptDir(virtualPath.c_str());
 	RunScriptSource(context.vm.GetInterpreter(), source);
@@ -739,8 +737,7 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 		long fetchId = (long)partialResult.result.DoubleValue();
 		auto it = activeRunFetches.find(fetchId);
 		if (it == activeRunFetches.end()) {
-			context.vm.RaiseRuntimeError("run: internal error (fetch not found)");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("run: internal error (fetch not found)"));
 		}
 
 		RunFetchData& data = it->second;
@@ -757,8 +754,7 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 			if (!fileData) {
 				emscripten_fetch_close(fetch);
 				activeRunFetches.erase(it);
-				context.vm.RaiseRuntimeError("run: memory allocation failed");
-				return IntrinsicResult::Null;
+				return IntrinsicResult(ErrorTypes::RuntimeError("run: memory allocation failed"));
 			}
 			memcpy(fileData, fetch->data, fetch->numBytes);
 			fileData[fetch->numBytes] = '\0';
@@ -774,16 +770,14 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 		} else {
 			emscripten_fetch_close(fetch);
 			activeRunFetches.erase(it);
-			context.vm.RaiseRuntimeError("run: failed to load file: " + path);
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("run: failed to load file: " + path));
 		}
 	}
 
 	// State 1: Start the fetch
 	String path = context.GetVar("path").ToString();
 	if (path.empty()) {
-		context.vm.RaiseRuntimeError("run: path required");
-		return IntrinsicResult::Null;
+		return IntrinsicResult(ErrorTypes::RuntimeError("run: path required"));
 	}
 	if (!path.EndsWith(".ms")) path += ".ms";
 	// The trusted interpreter's code is whatever it was given before the latch,
@@ -791,8 +785,7 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 	// with the trusted interpreter's privilege) could be one a sandboxed
 	// program wrote.
 	if (sandbox::IsLatched() && sandbox::IsTrustedRunning()) {
-		context.vm.RaiseRuntimeError("run: not available to trusted code after the sandbox latch");
-		return IntrinsicResult::Null;
+		return IntrinsicResult(ErrorTypes::RuntimeError("run: not available to trusted code after the sandbox latch"));
 	}
 	if (fs::IsSandboxed()) return RunSandboxed(context, path);
 
@@ -817,23 +810,20 @@ static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialRes
 static IntrinsicResult intrinsic_run(Context context, IntrinsicResult partialResult) {
 	String path = context.GetVar("path").ToString();
 	if (path.empty()) {
-		context.vm.RaiseRuntimeError("run: path required");
-		return IntrinsicResult::Null;
+		return IntrinsicResult(ErrorTypes::RuntimeError("run: path required"));
 	}
 	// The trusted interpreter's code is whatever it was given before the latch,
 	// and nothing after: `run` would replace it with a file, which (being read
 	// with the trusted interpreter's privilege) could be one a sandboxed
 	// program wrote.
 	if (sandbox::IsLatched() && sandbox::IsTrustedRunning()) {
-		context.vm.RaiseRuntimeError("run: not available to trusted code after the sandbox latch");
-		return IntrinsicResult::Null;
+		return IntrinsicResult(ErrorTypes::RuntimeError("run: not available to trusted code after the sandbox latch"));
 	}
 	if (fs::IsSandboxed()) return RunSandboxed(context, path);
 
 	char* text = LoadFileText(path.c_str());
 	if (text == nullptr) {
-		context.vm.RaiseRuntimeError("run: failed to load file: " + path);
-		return IntrinsicResult::Null;
+		return IntrinsicResult(ErrorTypes::RuntimeError("run: failed to load file: " + path));
 	}
 	String source(text);
 	UnloadFileText(text);

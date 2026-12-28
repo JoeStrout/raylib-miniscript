@@ -21,9 +21,8 @@ using namespace MiniScript;
 const void* PackUniformValue(Value value, int uniformType, int& count, std::vector<unsigned char>& storage);
 String AdaptShaderCode(String code);
 
-static IntrinsicResult RaiseError(Context context, const char* msg) {
-	context.vm.RaiseRuntimeError(msg);
-	return IntrinsicResult::Null;
+static IntrinsicResult ErrorResult(const char* msg) {
+	return IntrinsicResult(ErrorTypes::RuntimeError(msg));
 }
 
 // The buffer of a RawData argument, and its length; null (length 0) for
@@ -1244,7 +1243,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int size = context.GetArg(1).IntValue();
 		bool dynamic = context.GetArg(2).IntValue() != 0;
 		if (size <= 0) size = length;
-		if (bytes != nullptr && size > length) return RaiseError(context, "rlLoadVertexBuffer: size exceeds buffer length");
+		if (bytes != nullptr && size > length) return ErrorResult("rlLoadVertexBuffer: size exceeds buffer length");
 		return IntrinsicResult(Value((int)rlLoadVertexBuffer(bytes, size, dynamic)));
 	});
 	raylibModule.SetValue("rlLoadVertexBuffer", WithNote(i,
@@ -1262,7 +1261,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int size = context.GetArg(1).IntValue();
 		bool dynamic = context.GetArg(2).IntValue() != 0;
 		if (size <= 0) size = length;
-		if (bytes != nullptr && size > length) return RaiseError(context, "rlLoadVertexBufferElement: size exceeds buffer length");
+		if (bytes != nullptr && size > length) return ErrorResult("rlLoadVertexBufferElement: size exceeds buffer length");
 		return IntrinsicResult(Value((int)rlLoadVertexBufferElement(bytes, size, dynamic)));
 	});
 	raylibModule.SetValue("rlLoadVertexBufferElement", WithNote(i,
@@ -1282,9 +1281,9 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		unsigned char* bytes = RawDataBuffer(context.GetArg(1), &length);
 		int dataSize = context.GetArg(2).IntValue();
 		int offset = context.GetArg(3).IntValue();
-		if (bytes == nullptr) return RaiseError(context, "rlUpdateVertexBuffer: data must be a RawData");
+		if (bytes == nullptr) return ErrorResult("rlUpdateVertexBuffer: data must be a RawData");
 		if (dataSize <= 0) dataSize = length;
-		if (dataSize > length) return RaiseError(context, "rlUpdateVertexBuffer: dataSize exceeds data length");
+		if (dataSize > length) return ErrorResult("rlUpdateVertexBuffer: dataSize exceeds data length");
 		rlUpdateVertexBuffer(bufferId, bytes, dataSize, offset);
 		return IntrinsicResult::Null;
 	});
@@ -1303,9 +1302,9 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		unsigned char* bytes = RawDataBuffer(context.GetArg(1), &length);
 		int dataSize = context.GetArg(2).IntValue();
 		int offset = context.GetArg(3).IntValue();
-		if (bytes == nullptr) return RaiseError(context, "rlUpdateVertexBufferElements: data must be a RawData");
+		if (bytes == nullptr) return ErrorResult("rlUpdateVertexBufferElements: data must be a RawData");
 		if (dataSize <= 0) dataSize = length;
-		if (dataSize > length) return RaiseError(context, "rlUpdateVertexBufferElements: dataSize exceeds data length");
+		if (dataSize > length) return ErrorResult("rlUpdateVertexBufferElements: dataSize exceeds data length");
 		rlUpdateVertexBufferElements(id, bytes, dataSize, offset);
 		return IntrinsicResult::Null;
 	});
@@ -1379,7 +1378,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int attribType = context.GetArg(2).IntValue();
 		int count = context.GetArg(3).IntValue();
 		if (attribType < RL_SHADER_ATTRIB_FLOAT || attribType > RL_SHADER_ATTRIB_VEC4) {
-			return RaiseError(context, "rlSetVertexAttributeDefault: unknown attribType");
+			return ErrorResult("rlSetVertexAttributeDefault: unknown attribType");
 		}
 		int components = attribType - RL_SHADER_ATTRIB_FLOAT + 1;
 		if (count <= 0) count = components;
@@ -1390,7 +1389,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		const void* data = PackUniformValue(context.GetArg(1), uniformType, uniformCount, storage);
 		int length;
 		if (RawDataBuffer(context.GetArg(1), &length) != nullptr && length < components * (int)sizeof(float)) {
-			return RaiseError(context, "rlSetVertexAttributeDefault: RawData too small");
+			return ErrorResult("rlSetVertexAttributeDefault: RawData too small");
 		}
 		rlSetVertexAttributeDefault(locIndex, data, attribType, count);
 		return IntrinsicResult::Null;
@@ -1407,7 +1406,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 	i.set_Code(INTRINSIC_LAMBDA {
 		int offset = context.GetArg(0).IntValue();
 		int count = context.GetArg(1).IntValue();
-		if (offset < 0 || count < 0) return RaiseError(context, "rlDrawVertexArray: offset and count must be >= 0");
+		if (offset < 0 || count < 0) return ErrorResult("rlDrawVertexArray: offset and count must be >= 0");
 		rlDrawVertexArray(offset, count);
 		return IntrinsicResult::Null;
 	});
@@ -1425,8 +1424,8 @@ void AddRLglMethods(ValueDict& raylibModule) {
 	i.set_Code(INTRINSIC_LAMBDA {
 		int offset = context.GetArg(0).IntValue();
 		int count = context.GetArg(1).IntValue();
-		if (context.GetArg(2).IntValue() != 0) return RaiseError(context, "rlDrawVertexArrayElements: buffer must be 0");
-		if (offset < 0 || count < 0) return RaiseError(context, "rlDrawVertexArrayElements: offset and count must be >= 0");
+		if (context.GetArg(2).IntValue() != 0) return ErrorResult("rlDrawVertexArrayElements: buffer must be 0");
+		if (offset < 0 || count < 0) return ErrorResult("rlDrawVertexArrayElements: offset and count must be >= 0");
 		rlDrawVertexArrayElements(offset, count, nullptr);
 		return IntrinsicResult::Null;
 	});
@@ -1442,7 +1441,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int offset = context.GetArg(0).IntValue();
 		int count = context.GetArg(1).IntValue();
 		int instances = context.GetArg(2).IntValue();
-		if (offset < 0 || count < 0 || instances < 0) return RaiseError(context, "rlDrawVertexArrayInstanced: offset, count and instances must be >= 0");
+		if (offset < 0 || count < 0 || instances < 0) return ErrorResult("rlDrawVertexArrayInstanced: offset, count and instances must be >= 0");
 		rlDrawVertexArrayInstanced(offset, count, instances);
 		return IntrinsicResult::Null;
 	});
@@ -1459,8 +1458,8 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int offset = context.GetArg(0).IntValue();
 		int count = context.GetArg(1).IntValue();
 		int instances = context.GetArg(3).IntValue();
-		if (context.GetArg(2).IntValue() != 0) return RaiseError(context, "rlDrawVertexArrayElementsInstanced: buffer must be 0");
-		if (offset < 0 || count < 0 || instances < 0) return RaiseError(context, "rlDrawVertexArrayElementsInstanced: offset, count and instances must be >= 0");
+		if (context.GetArg(2).IntValue() != 0) return ErrorResult("rlDrawVertexArrayElementsInstanced: buffer must be 0");
+		if (offset < 0 || count < 0 || instances < 0) return ErrorResult("rlDrawVertexArrayElementsInstanced: offset, count and instances must be >= 0");
 		rlDrawVertexArrayElementsInstanced(offset, count, nullptr, instances);
 		return IntrinsicResult::Null;
 	});
@@ -1485,7 +1484,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int mipmapCount = context.GetArg(4).IntValue();
 		if (width < 1 || height < 1 || mipmapCount < 1) return IntrinsicResult(Value::zero);
 		if (bytes != nullptr && length < TextureDataSize(width, height, format, mipmapCount)) {
-			return RaiseError(context, "rlLoadTexture: data too small for the given size, format and mipmaps");
+			return ErrorResult("rlLoadTexture: data too small for the given size, format and mipmaps");
 		}
 		return IntrinsicResult(Value((int)rlLoadTexture(bytes, width, height, format, mipmapCount)));
 	});
@@ -1520,7 +1519,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int mipmapCount = context.GetArg(3).IntValue();
 		if (size < 1 || mipmapCount < 1) return IntrinsicResult(Value::zero);
 		if (bytes != nullptr && length < CubemapDataSize(size, format, mipmapCount)) {
-			return RaiseError(context, "rlLoadTextureCubemap: data too small for the given size, format and mipmaps");
+			return ErrorResult("rlLoadTextureCubemap: data too small for the given size, format and mipmaps");
 		}
 		return IntrinsicResult(Value((int)rlLoadTextureCubemap(bytes, size, format, mipmapCount)));
 	});
@@ -1546,10 +1545,10 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int format = context.GetArg(5).IntValue();
 		int length;
 		unsigned char* bytes = RawDataBuffer(context.GetArg(6), &length);
-		if (bytes == nullptr) return RaiseError(context, "rlUpdateTexture: data must be a RawData");
+		if (bytes == nullptr) return ErrorResult("rlUpdateTexture: data must be a RawData");
 		if (width < 1 || height < 1) return IntrinsicResult::Null;
 		if (length < GetPixelDataSize(width, height, format)) {
-			return RaiseError(context, "rlUpdateTexture: data too small for the given size and format");
+			return ErrorResult("rlUpdateTexture: data too small for the given size and format");
 		}
 		rlUpdateTexture(id, offsetX, offsetY, width, height, format, bytes);
 		return IntrinsicResult::Null;
@@ -1784,11 +1783,11 @@ void AddRLglMethods(ValueDict& raylibModule) {
 		int count = context.GetArg(3).IntValue();
 		std::vector<unsigned char> storage;
 		const void* data = PackUniformValue(value, uniformType, count, storage);
-		if (data == nullptr) return RaiseError(context, "rlSetUniform: unknown uniformType");
+		if (data == nullptr) return ErrorResult("rlSetUniform: unknown uniformType");
 		int length;
 		if (RawDataBuffer(value, &length) != nullptr) {
 			int components = (uniformType == RL_SHADER_UNIFORM_SAMPLER2D) ? 1 : (uniformType % 4) + 1;
-			if (length < count * components * 4) return RaiseError(context, "rlSetUniform: RawData too small for count");
+			if (length < count * components * 4) return ErrorResult("rlSetUniform: RawData too small for count");
 		}
 		rlSetUniform(locIndex, data, uniformType, count);
 		return IntrinsicResult::Null;
@@ -1816,7 +1815,7 @@ void AddRLglMethods(ValueDict& raylibModule) {
 	i.set_Code(INTRINSIC_LAMBDA {
 		int locIndex = context.GetArg(0).IntValue();
 		Value matsVal = context.GetArg(1);
-		if (matsVal.Type() != ValueType::List) return RaiseError(context, "rlSetUniformMatrices: mats must be a list of matrices");
+		if (matsVal.Type() != ValueType::List) return ErrorResult("rlSetUniformMatrices: mats must be a list of matrices");
 		ValueList list = matsVal.GetList();
 		std::vector<Matrix> mats;
 		for (int j = 0; j < list.Count(); j++) {

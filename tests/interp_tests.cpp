@@ -95,6 +95,11 @@ static bool errContains(const char* needle) {
 	return strstr(g_err.c_str(), needle) != nullptr;
 }
 
+// Whether `v` is an error value whose message contains `needle`.
+static bool isErrorWith(Value v, const char* needle) {
+	return v.IsError() && strstr(v.Message().ToString().c_str(), needle) != nullptr;
+}
+
 //--------------------------------------------------------------------------------
 // Helpers under test
 //
@@ -905,10 +910,12 @@ static void testInterpDispose() {
 		"p = Interp.create\n"
 		"p.replLine \"x = 1\"\n"
 		"p.dispose\n"
-		"after = p.getGlobal(\"x\")\n");
+		"after = p.getGlobal(\"x\")\n"
+		"survived = 1\n");
 
-	ok(!g_err.empty(), "using a disposed Interp is a runtime error");
-	ok(errContains("disposed"), "...saying so");
+	ok(isErrorWith(readGlobal(a, "after"), "disposed"), "using a disposed Interp returns an error saying so");
+	ok(g_err.empty(), "...which the script can catch");
+	eqNum(readGlobal(a, "survived"), 1, "...and carry on");
 }
 
 // `_handle` is an opaque handle, not a number, so there is nothing for script
@@ -1097,19 +1104,19 @@ static void testTrustedCreate() {
 	ok(g_t.IsMap() && HasTrustedInterpreter(), "...and there is now a trusted interpreter");
 
 	clearCapture();
-	withTrusted("u = Interp.createTrusted(\"\")\n");
-	ok(errContains("already"), "a second createTrusted is refused");
+	Value second = withTrusted("got = Interp.createTrusted(\"\")\n");
+	ok(isErrorWith(second, "already"), "a second createTrusted is refused");
 
 	const char* refusedAlways[] = {
-		"t.setGlobal \"x\", 1\n", "got = t.getGlobal(\"x\")\n", "got = t.globalMap\n",
-		"t.setGlobals {\"x\": 1}\n", "got = t.lastResult\n", "t.dispose\n",
+		"got = t.setGlobal(\"x\", 1)\n", "got = t.getGlobal(\"x\")\n", "got = t.globalMap\n",
+		"got = t.setGlobals({\"x\": 1})\n", "got = t.lastResult\n", "got = t.dispose\n",
 	};
 	for (const char* src : refusedAlways) {
 		clearCapture();
-		withTrusted(src);
+		Value result = withTrusted(src);
 		char what[200];
 		snprintf(what, sizeof(what), "refused even before the latch: %.40s", src);
-		ok(errContains("not available on the trusted interpreter"), what);
+		ok(isErrorWith(result, "not available on the trusted interpreter"), what);
 	}
 
 	clearCapture();
@@ -1162,8 +1169,8 @@ static void testTrustedNarrowedAfterLatch() {
 		ok(errContains("after the sandbox latch"), what);
 	}
 	clearCapture();
-	withTrusted("u = Interp.createTrusted(\"\")\n");
-	ok(errContains("before the sandbox latch"), "createTrusted is refused after the latch");
+	Value late = withTrusted("got = Interp.createTrusted(\"\")\n");
+	ok(isErrorWith(late, "before the sandbox latch"), "createTrusted is refused after the latch");
 
 	clearCapture();
 	Value got = withTrusted("got = [t.done, t.running, t.error, t.takeOutput]\n");

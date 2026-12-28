@@ -18,6 +18,7 @@
 #include <string>
 #include <map>
 #include <time.h>
+#include "unicodeUtil.h"
 
 #if _WIN32 || _WIN64
 	#define WINDOWS 1
@@ -376,7 +377,13 @@ bool RealDirBackend::Rename(const String& oldPath, const String& newPath, String
 		outErr = "invalid path";
 		return false;
 	}
-	if (rename(oldNative.c_str(), newNative.c_str()) != 0) { outErr = "could not rename"; return false; }
+#if WINDOWS
+	bool ok = MoveFileExA(oldNative.c_str(), newNative.c_str(),
+		MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) != 0;
+#else
+	bool ok = (rename(oldNative.c_str(), newNative.c_str()) == 0);
+#endif
+	if (!ok) { outErr = "could not rename"; return false; }
 	NoteHostWrite();
 	return true;
 }
@@ -717,6 +724,7 @@ bool ZipBackend::Save(const Edit& edit, String& outErr) {
 		if (reachable && (edit.kind == Edit::Write || edit.kind == Edit::Delete) && p == edit.path) {
 			continue;   // dropped (and, for a write, re-added below)
 		}
+		if (reachable && edit.kind == Edit::Rename && p == edit.newPath) continue;
 		if (reachable && edit.kind == Edit::Rename && IsSameOrUnder(p, edit.path)) {
 			// miniz cannot rename an entry in passing, so this one is
 			// decompressed and added again under its new name.  Its timestamp
@@ -837,10 +845,16 @@ bool ZipBackend::Rename(const String& oldPath, const String& newPath, String& ou
 	NoteActivity(kActivityWrite);
 	if (!writable) { outErr = kReadOnly; return false; }
 	std::string from(oldPath.c_str()), to(newPath.c_str());
-	if (from.empty() || impl->Find(from) == nullptr) { outErr = "file not found"; return false; }
-	if (to.empty() || impl->Find(to) != nullptr) { outErr = "target already exists"; return false; }
+	const Impl::Node* source = impl->Find(from);
+	if (from.empty() || source == nullptr) { outErr = "file not found"; return false; }
+	if (to.empty()) { outErr = "invalid path"; return false; }
 	if (!impl->IsDir(ParentOf(to))) { outErr = "directory not found"; return false; }
 	if (IsSameOrUnder(to, from)) { outErr = "cannot move a folder into itself"; return false; }
+	const Impl::Node* target = impl->Find(to);
+	if (target != nullptr) {
+		if (target->isDir != source->isDir) { outErr = "target already exists"; return false; }
+		if (target->isDir && impl->HasChildren(to)) { outErr = "directory not empty"; return false; }
+	}
 	Edit e;
 	e.kind = Edit::Rename;
 	e.path = from;
@@ -1213,6 +1227,7 @@ String MoveOrCopy(const String& oldPath, const String& newPath, bool deleteSourc
 		if (dstInfo.isDirectory) {
 			dst.relPath = PathCombine(dst.relPath, GetFileName(src.virtualPath));
 			dst.virtualPath = PathCombine(dst.virtualPath, GetFileName(src.virtualPath));
+			if (strcmp(src.virtualPath.c_str(), dst.virtualPath.c_str()) == 0) return String();
 			if (dst.backend->GetFileInfo(dst.relPath, dstInfo) && !overwriteDest) {
 				return String("target file already exists");
 			}
@@ -1224,7 +1239,6 @@ String MoveOrCopy(const String& oldPath, const String& newPath, bool deleteSourc
 	if (src.backend == dst.backend && deleteSource) {
 		// Same mount: a rename is both cheaper and atomic.
 		String err;
-		if (overwriteDest) dst.backend->Delete(dst.relPath, err);
 		if (!src.backend->Rename(src.relPath, dst.relPath, err)) return err;
 		return String();
 	}
@@ -1534,13 +1548,25 @@ OpenFile::OpenFile(const Resolved& res, const String& mode) {
 		error = String("invalid file mode (") + mode + ")";
 		return;
 	}
+
+	if (writable && !loaded) {
+		if (!backend->IsWritable()) { error = "disk is not writeable"; return; }
+		FileInfo info;
+		if (backend->GetFileInfo(relPath, info)) {
+			if (info.isDirectory) { error = "is a directory"; return; }
+			if (!needSave) { error = "could not read file"; return; }
+		} else {
+			if (!backend->WriteBinary(relPath, (const unsigned char*)"", 0, error)) return;
+			needSave = false;
+		}
+	}
+	appending = (m == "a" || m == "a+");
 	open = true;
 }
 
 void OpenFile::SetPosition(long p) {
 	if (!open) return;
 	if (p < 0) p = 0;
-	if ((size_t)p > buf.size()) p = (long)buf.size();
 	pos = (size_t)p;
 }
 
@@ -1552,10 +1578,18 @@ void OpenFile::Write(const String& text) {
 
 	const unsigned char* bytes = (const unsigned char*)text.c_str();
 	size_t length = (size_t)text.sizeB();
+	if (appending) pos = buf.size();
+	if (pos + length > 0x7FFFFFFF) { error = "file too large"; return; }
 	if (pos + length > buf.size()) buf.resize(pos + length);
 	memcpy(&buf[pos], bytes, length);
 	pos += length;
 	needSave = true;
+}
+
+static String SanitizedText(const unsigned char* bytes, size_t length) {
+	std::string text((const char*)bytes, length);
+	MiniScript::UTF8Sanitize(text);
+	return String(text.data(), text.size());
 }
 
 bool OpenFile::ReadToEnd(String& out) {
@@ -1565,7 +1599,7 @@ bool OpenFile::ReadToEnd(String& out) {
 		out = String("");
 		return true;
 	}
-	out = String((const char*)&buf[pos], buf.size() - pos);
+	out = SanitizedText(&buf[pos], buf.size() - pos);
 	pos = buf.size();
 	return true;
 }
@@ -1578,7 +1612,7 @@ bool OpenFile::ReadLine(String& out) {
 	// Accept 10, 13, or 13,10 as the terminator.
 	size_t eol = pos;
 	while (eol < buf.size() && buf[eol] != 10 && buf[eol] != 13) eol++;
-	out = String((const char*)&buf[pos], eol - pos);
+	out = SanitizedText(&buf[pos], eol - pos);
 	if (eol < buf.size() && buf[eol] == 13 && eol + 1 < buf.size() && buf[eol + 1] == 10) eol++;
 	pos = (eol < buf.size()) ? eol + 1 : buf.size();
 	return true;
@@ -1587,18 +1621,22 @@ bool OpenFile::ReadLine(String& out) {
 bool OpenFile::ReadChars(int codePointCount, String& out) {
 	if (!open) { error = "file is not open"; return false; }
 	if (!readable) { error = "stream is not readable"; return false; }
-	if (pos >= buf.size()) return false;
+	if (pos >= buf.size()) {
+		out = String("");
+		return true;
+	}
 
 	// Count code points, not bytes: in UTF-8 a character starts with the high
 	// bit clear or the top two bits set, and continuation bytes are 0b10xxxxxx.
 	size_t end = pos;
 	int count = 0;
 	while (end < buf.size() && count < codePointCount) {
+		int remaining = MiniScript::UTF8SequenceLength(buf[end]) - 1;
 		end++;
 		count++;
-		while (end < buf.size() && (buf[end] & 0xC0) == 0x80) end++;
+		while (remaining-- > 0 && end < buf.size() && MiniScript::IsUTF8IntraChar(buf[end])) end++;
 	}
-	out = String((const char*)&buf[pos], end - pos);
+	out = SanitizedText(&buf[pos], end - pos);
 	pos = end;
 	return true;
 }

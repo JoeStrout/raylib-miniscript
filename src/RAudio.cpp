@@ -663,11 +663,11 @@ void AddRAudioMethods(ValueDict& raylibModule) {
 		int frameCount = context.GetArg(2).IntValue();
 
 		if (data == nullptr || data->bytes == nullptr) {
-			context.vm.RaiseRuntimeError("UpdateSound: RawData required for data parameter"); return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("UpdateSound: RawData required for data parameter"));
 		}
 
 		if (frameCount <= 0) {
-			context.vm.RaiseRuntimeError("UpdateSound: frameCount must be > 0"); return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("UpdateSound: frameCount must be > 0"));
 		}
 
 		// Update the sound buffer with the raw data

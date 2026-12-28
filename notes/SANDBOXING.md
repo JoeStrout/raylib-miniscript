@@ -516,7 +516,7 @@ one to an untrusted child gains it nothing.  `interp_tests`' confused-deputy
 test replaces both in the shared map and checks the trusted interpreter never
 runs them.
 
-**It takes no code after the latch.**  `run` raises an error in the trusted
+**It takes no code after the latch.**  `run` returns an error in the trusted
 interpreter once latched -- otherwise it could be pointed at a file a
 sandboxed program wrote.  `import` still works, searching the frozen boot-time
 `MS_IMPORT_PATH` (host directories the host chose), since a trusted program
@@ -525,7 +525,7 @@ slice, which is normally after the latch.  A host that puts a user-writable
 directory on `MS_IMPORT_PATH` defeats this; don't.
 
 **Mounting.**  `file.mountHost(hostPath, mountName)` and
-`file.mountBytes(rawData, mountName)` raise an error unless trusted code is
+`file.mountBytes(rawData, mountName)` return an error unless trusted code is
 running -- before the latch too, since nobody else has a reason to call them.
 Both go through `IsUserMountName`; `mountHost` is remembered in preferences,
 like a drop; `mountBytes` mounts a zip archive read-only from memory

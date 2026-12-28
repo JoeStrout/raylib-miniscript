@@ -1048,8 +1048,7 @@ void AddRModelsMethods(ValueDict& raylibModule) {
 			int count;
 			String err;
 			if (!PackMeshData(dataVal, layout, bytes, &count, &err)) {
-				context.vm.RaiseRuntimeError(String("UpdateMeshBuffer: ") + err);
-				return IntrinsicResult::Null;
+				return IntrinsicResult(ErrorTypes::RuntimeError(String("UpdateMeshBuffer: ") + err));
 			}
 			if (bytes.empty()) return IntrinsicResult::Null;
 			UpdateMeshBuffer(*meshPtr, index, bytes.data(), (int)bytes.size(), offset);
@@ -1081,14 +1080,12 @@ void AddRModelsMethods(ValueDict& raylibModule) {
 			GetMeshBufferLayout(bufferIndex[a], &layout);
 			String err;
 			if (!PackMeshData(context.GetArg(a), layout, data[a], &counts[a], &err)) {
-				context.vm.RaiseRuntimeError(String("MakeMesh: ") + names[a] + ": " + err);
-				return IntrinsicResult::Null;
+				return IntrinsicResult(ErrorTypes::RuntimeError(String("MakeMesh: ") + names[a] + ": " + err));
 			}
 		}
 
 		if (counts[0] == 0 || counts[0] % 3 != 0) {
-			context.vm.RaiseRuntimeError("MakeMesh: vertices must hold 3 numbers per vertex, and at least one vertex");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("MakeMesh: vertices must hold 3 numbers per vertex, and at least one vertex"));
 		}
 		int vertexCount = counts[0] / 3;
 		static const int perVertex[] = {3, 0, 2, 3, 4};
@@ -1097,21 +1094,18 @@ void AddRModelsMethods(ValueDict& raylibModule) {
 				char msg[160];
 				snprintf(msg, sizeof(msg), "MakeMesh: %s must hold %d numbers per vertex (%d for %d vertices), not %d",
 					names[a], perVertex[a], vertexCount * perVertex[a], vertexCount, counts[a]);
-				context.vm.RaiseRuntimeError(msg);
-				return IntrinsicResult::Null;
+				return IntrinsicResult(ErrorTypes::RuntimeError(msg));
 			}
 		}
 		if (counts[1] % 3 != 0) {
-			context.vm.RaiseRuntimeError("MakeMesh: indices must hold 3 numbers per triangle");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("MakeMesh: indices must hold 3 numbers per triangle"));
 		}
 		// raylib reads vertices[index] on the CPU too (GetRayCollisionMesh), so
 		// an index past the last vertex would read outside the array.
 		const unsigned short* idx = (const unsigned short*)data[1].data();
 		for (int n = 0; n < counts[1]; n++) {
 			if (idx[n] >= vertexCount) {
-				context.vm.RaiseRuntimeError("MakeMesh: an index refers past the last vertex");
-				return IntrinsicResult::Null;
+				return IntrinsicResult(ErrorTypes::RuntimeError("MakeMesh: an index refers past the last vertex"));
 			}
 		}
 

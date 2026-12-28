@@ -241,6 +241,34 @@ static void testFontData() {
 	rcImage = before;
 }
 
+// A bad argument gives the script an error value it can check.  One it
+// ignores, or gets from an assignment to a property, still stops it.
+static void testErrorsAreReturned() {
+	printf("\n-- errors are returned, not raised --\n");
+	const char* calls[] = {
+		"r.resize(-1)", "raylib.MakeMesh([1, 2])", "raylib.UpdateSound(null, null, 1)",
+		"raylib.ImageKernelConvolution(raylib.GenImageColor(2, 2), 5)", "raylib.rlDrawVertexArray(-1, 3)",
+	};
+	for (const char* call : calls) {
+		char source[200], what[200];
+		snprintf(source, sizeof(source), "r = new RawData\ne = %s\nprint \"caught \" + (e isa error)\n", call);
+		g_out = String("");
+		run(source);
+		snprintf(what, sizeof(what), "%s returns an error", call);
+		ok(g_err.empty() && strstr(g_out.c_str(), "caught 1") != nullptr, what);
+	}
+
+	g_out = String("");
+	run("r = new RawData\nr.resize 8\nr.resize -1\nprint \"went on\"\n");
+	ok(errContains("size must be >= 0") && g_out.empty(), "an ignored error stops the script");
+	run("r = new RawData\nr.len = -1\nprint \"went on\"\n");
+	ok(errContains("size must be >= 0") && g_out.empty(), "...as does one from a property setter");
+	run("r = new RawData\nr.len = \"x\"\nprint \"went on\"\n");
+	ok(errContains("number required") && g_out.empty(), "...including a value of the wrong type");
+	run("r = new RawData\nr.resize 8\ne = r.resize(-1)\nprint r.len\n");
+	ok(g_err.empty() && strstr(g_out.c_str(), "8") != nullptr, "a refused resize leaves the size alone");
+}
+
 int main() {
 	GCManager::Init();
 	value_init_constants();
@@ -262,6 +290,7 @@ int main() {
 #endif
 	testDrawElementsBuffer();
 	testFontData();
+	testErrorsAreReturned();
 
 	printf("\n%d checks, %d failures\n", checks, failures);
 	return failures == 0 ? 0 : 1;

@@ -252,13 +252,14 @@ static Value& OutputField(InterpHandle* h, int which) {
 	return h->implicitOutput;
 }
 
-static bool RefuseForTrusted(Context& context, InterpHandle* h, const char* what, bool afterLatchOnly);
-static InterpHandle* GetHandle(Context context);
+static bool RefuseForTrusted(InterpHandle* h, const char* what, bool afterLatchOnly, Value* outErr);
+static InterpHandle* GetHandle(Context context, Value* outErr);
 
 template <int which>
 static IntrinsicResult GetOutputCallback(Context context, IntrinsicResult) {
-	InterpHandle* h = GetHandle(context);
-	if (h == nullptr) return IntrinsicResult::Null;
+	Value err;
+	InterpHandle* h = GetHandle(context, &err);
+	if (h == nullptr) return IntrinsicResult(err);
 	return IntrinsicResult(OutputField(h, which));
 }
 
@@ -266,27 +267,27 @@ static IntrinsicResult GetOutputCallback(Context context, IntrinsicResult) {
 // else's code, at whichever privilege, and it has nobody waiting on it anyway.
 template <int which>
 static IntrinsicResult SetOutputCallback(Context context, IntrinsicResult) {
-	InterpHandle* h = GetHandle(context);
-	if (h == nullptr) return IntrinsicResult::Null;
-	if (RefuseForTrusted(context, h, kOutputNames[which], /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
+	Value err;
+	InterpHandle* h = GetHandle(context, &err);
+	if (h == nullptr) return IntrinsicResult(err);
+	if (RefuseForTrusted(h, kOutputNames[which], /*afterLatchOnly*/ false, &err)) return IntrinsicResult(err);
 	Value callback = context.GetArg(1);
 	if (!callback.IsNull() && callback.Type() != ValueType::Function) {
-		context.vm.RaiseRuntimeError(String(kOutputNames[which]) + " must be a function or null");
-		return IntrinsicResult::Null;
+		return IntrinsicResult(ErrorTypes::RuntimeError(String(kOutputNames[which]) + " must be a function or null"));
 	}
 	OutputField(h, which) = callback;
 	return IntrinsicResult::Null;
 }
 
-static InterpHandle* GetHandle(Context context) {
+static InterpHandle* GetHandle(Context context, Value* outErr) {
 	Value self = context.GetArg(0);
 	if (self.Type() != ValueType::Map) {
-		context.vm.RaiseRuntimeError("Interp required for self parameter");
+		*outErr = ErrorTypes::RuntimeError("Interp required for self parameter");
 		return nullptr;
 	}
 	InterpHandle* h = HandleOf(self);
 	if (h == nullptr || h->disposed) {
-		context.vm.RaiseRuntimeError("Interp has been disposed");
+		*outErr = ErrorTypes::RuntimeError("Interp has been disposed");
 		return nullptr;
 	}
 	return h;
@@ -399,11 +400,11 @@ static bool IsTrustedHandle(InterpHandle* h) {
 
 // Refuse `what` on the trusted interpreter's handle: always, or (when
 // afterLatchOnly) once the sandbox has latched.  Returns true if refused, with
-// a runtime error raised.
-static bool RefuseForTrusted(Context& context, InterpHandle* h, const char* what, bool afterLatchOnly) {
+// *outErr set.
+static bool RefuseForTrusted(InterpHandle* h, const char* what, bool afterLatchOnly, Value* outErr) {
 	if (!IsTrustedHandle(h)) return false;
 	if (afterLatchOnly && !sandbox::IsLatched()) return false;
-	context.vm.RaiseRuntimeError(String(what) + (afterLatchOnly
+	*outErr = ErrorTypes::RuntimeError(String(what) + (afterLatchOnly
 		? String(" is not available on the trusted interpreter after the sandbox latch")
 		: String(" is not available on the trusted interpreter")));
 	return true;
@@ -447,13 +448,11 @@ static Value BuildTrustedEnvTemplate() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = g_trusted;
 		if (h == nullptr || !sandbox::IsTrustedRunning()) {
-			context.vm.RaiseRuntimeError("env.post: only the trusted interpreter can post this way");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("env.post: only the trusted interpreter can post this way"));
 		}
 		Value msg = context.GetArg(0);
 		if (!msg.IsString()) {
-			context.vm.RaiseRuntimeError("env.post: message must be a string");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("env.post: message must be a string"));
 		}
 		if (h->outbox.size() >= kMaxQueuedMessages) return IntrinsicResult(Value::zero);
 		h->outbox.push_back(msg.ToString());
@@ -467,8 +466,7 @@ static Value BuildTrustedEnvTemplate() {
 	f.set_Code(INTRINSIC_LAMBDA {
 		InterpHandle* h = g_trusted;
 		if (h == nullptr || !sandbox::IsTrustedRunning()) {
-			context.vm.RaiseRuntimeError("env.takeMessages: only the trusted interpreter can take messages this way");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("env.takeMessages: only the trusted interpreter can take messages this way"));
 		}
 		Value result = StringList(h->inbox);
 		h->inbox.clear();
@@ -549,12 +547,10 @@ static Value BuildInterpClass() {
 	f.AddParam("sourceName", "");
 	f.set_Code(INTRINSIC_LAMBDA {
 		if (sandbox::IsLatched()) {
-			context.vm.RaiseRuntimeError("Interp.createTrusted: only before the sandbox latch");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("Interp.createTrusted: only before the sandbox latch"));
 		}
 		if (g_trusted != nullptr) {
-			context.vm.RaiseRuntimeError("Interp.createTrusted: there is already a trusted interpreter");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("Interp.createTrusted: there is already a trusted interpreter"));
 		}
 		InterpHandle* h = new InterpHandle();
 		h->interp = Interpreter::New();
@@ -588,16 +584,15 @@ static Value BuildInterpClass() {
 	f.AddParam("self");
 	f.AddParam("message", "");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		if (!IsTrustedHandle(h)) {
-			context.vm.RaiseRuntimeError("post: only the trusted interpreter takes messages");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("post: only the trusted interpreter takes messages"));
 		}
 		Value msg = context.GetArg(1);
 		if (!msg.IsString()) {
-			context.vm.RaiseRuntimeError("post: message must be a string");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("post: message must be a string"));
 		}
 		if (h->inbox.size() >= kMaxQueuedMessages) return IntrinsicResult(Value::zero);
 		h->inbox.push_back(msg.ToString());
@@ -610,11 +605,11 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		if (!IsTrustedHandle(h)) {
-			context.vm.RaiseRuntimeError("takeMessages: only the trusted interpreter sends messages");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("takeMessages: only the trusted interpreter sends messages"));
 		}
 		Value result = StringList(h->outbox);
 		h->outbox.clear();
@@ -630,12 +625,12 @@ static Value BuildInterpClass() {
 		Value self = context.GetArg(0);
 		InterpHandle* h = HandleOf(self);
 		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "dispose", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
+		Value err;
+		if (RefuseForTrusted(h, "dispose", /*afterLatchOnly*/ false, &err)) return IntrinsicResult(err);
 		// Any running child, not just the innermost: a grandchild's code can
 		// reach its grandparent's instance as easily as its own.
 		if (h->running > 0) {
-			context.vm.RaiseRuntimeError("cannot dispose an Interp while it is running");
-			return IntrinsicResult::Null;
+			return IntrinsicResult(ErrorTypes::RuntimeError("cannot dispose an Interp while it is running"));
 		}
 		h->Dispose();
 		self.MapSet(kHandle(), Value::Null);
@@ -650,9 +645,10 @@ static Value BuildInterpClass() {
 	f.AddParam("name", "");
 	f.AddParam("value");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "setGlobal", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "setGlobal", /*afterLatchOnly*/ false, &err)) return IntrinsicResult(err);
 		h->interp.SetGlobalValue(context.GetArg(1).ToString(), context.GetArg(2));
 		return IntrinsicResult::Null;
 	});
@@ -664,9 +660,10 @@ static Value BuildInterpClass() {
 	f.AddParam("self");
 	f.AddParam("name", "");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "getGlobal", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "getGlobal", /*afterLatchOnly*/ false, &err)) return IntrinsicResult(err);
 		return IntrinsicResult(h->interp.GetGlobalValue(context.GetArg(1).ToString()));
 	});
 	// read one global back out of the child
@@ -676,9 +673,10 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "globalMap", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "globalMap", /*afterLatchOnly*/ false, &err)) return IntrinsicResult(err);
 		return IntrinsicResult(h->interp.GetGlobals().AsMap());
 	});
 	// the child's globals map itself (not a copy), e.g. for autocomplete
@@ -690,9 +688,10 @@ static Value BuildInterpClass() {
 	f.AddParam("self");
 	f.AddParam("map");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "setGlobals", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "setGlobals", /*afterLatchOnly*/ false, &err)) return IntrinsicResult(err);
 		// The values are heap objects shared with the caller, not copies: a map
 		// seeded this way is the *same* map, so library state is genuinely
 		// shared.  Rebinding a name in the child, though, is the child's alone.
@@ -709,9 +708,10 @@ static Value BuildInterpClass() {
 	f.AddParam("source", "");
 	f.AddParam("sourceName", "");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "load", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "load", /*afterLatchOnly*/ true, &err)) return IntrinsicResult(err);
 		h->interp.set_SourceFile(context.GetArg(2).ToString());
 		LoadSource(h, &context.vm, context.GetArg(1).ToString(), /*freshGlobals*/ true);
 		return IntrinsicResult::Null;
@@ -726,9 +726,10 @@ static Value BuildInterpClass() {
 	f.AddParam("self");
 	f.AddParam("source", "");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "loadKeepingGlobals", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "loadKeepingGlobals", /*afterLatchOnly*/ true, &err)) return IntrinsicResult(err);
 		LoadSource(h, &context.vm, context.GetArg(1).ToString(), /*freshGlobals*/ false);
 		return IntrinsicResult::Null;
 	});
@@ -742,9 +743,10 @@ static Value BuildInterpClass() {
 	f.AddParam("seconds", 0.03);
 	f.AddParam("summarizeMaps", Value::zero);
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "replLine", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "replLine", /*afterLatchOnly*/ true, &err)) return IntrinsicResult(err);
 		ActiveChild guard(h, &context.vm);
 		h->replRun = true;
 		h->summarizeMaps = context.GetArg(3).BoolValue();
@@ -762,8 +764,9 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		return IntrinsicResult(h->interp.NeedMoreInput() ? Value::one : Value::zero);
 	});
 	// true when the last replLine left a block open
@@ -774,9 +777,10 @@ static Value BuildInterpClass() {
 	f.AddParam("self");
 	f.AddParam("seconds", 0.03);
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "runUntilDone", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "runUntilDone", /*afterLatchOnly*/ true, &err)) return IntrinsicResult(err);
 		double seconds = context.GetArg(1).DoubleValue();
 		ActiveChild guard(h, &context.vm);
 		// Both honor their time limit whatever the child is doing, so the
@@ -795,8 +799,9 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		// A loaded program is compiled at load, so the child is already
 		// "running" (at the first instruction) before its first slice, and
 		// this needs no state of its own to say so.
@@ -809,8 +814,9 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		return IntrinsicResult(h->interp.Running() ? Value::one : Value::zero);
 	});
 	// the inverse of done
@@ -820,9 +826,10 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "stop", /*afterLatchOnly*/ true)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "stop", /*afterLatchOnly*/ true, &err)) return IntrinsicResult(err);
 		h->interp.Stop();
 		return IntrinsicResult::Null;
 	});
@@ -833,8 +840,9 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		// `exit` in a child is recorded on the child's own VM and goes no
 		// further -- the host process is not the child's to end.  This is how a
 		// shell tells a program that exited from one that reached its end;
@@ -848,8 +856,9 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		// Like exit, only a request: the child has stopped, and whether
 		// anything restarts is up to whoever drives it.
 		return IntrinsicResult(RestartRequested(h->interp) ? Value::one : Value::zero);
@@ -860,8 +869,9 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		return IntrinsicResult(Value(h->interp.ExitCode()));
 	});
 	// the result code the child passed to `exit`, or 0
@@ -871,9 +881,10 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		Value err = h->interp.Error();
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		err = h->interp.Error();
 		if (err.IsNull()) return IntrinsicResult::Null;
 		return IntrinsicResult(Value(ErrorTypes::DescribeError(err)));
 	});
@@ -884,9 +895,10 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		Value err = h->interp.Error();
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		err = h->interp.Error();
 		if (err.IsNull()) return IntrinsicResult::Null;
 		// Runtime errors carry the trace they were raised with; compiler errors
 		// have none, and answer null.
@@ -908,9 +920,10 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
-		if (RefuseForTrusted(context, h, "lastResult", /*afterLatchOnly*/ false)) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
+		if (RefuseForTrusted(h, "lastResult", /*afterLatchOnly*/ false, &err)) return IntrinsicResult(err);
 		return IntrinsicResult(h->interp.lastImplicitResult());
 	});
 	// value of the last bare expression a replLine evaluated (also in the child's `_`)
@@ -968,8 +981,9 @@ static Value BuildInterpClass() {
 	f = Intrinsic::Create("");
 	f.AddParam("self");
 	f.set_Code(INTRINSIC_LAMBDA {
-		InterpHandle* h = GetHandle(context);
-		if (h == nullptr) return IntrinsicResult::Null;
+		Value err;
+		InterpHandle* h = GetHandle(context, &err);
+		if (h == nullptr) return IntrinsicResult(err);
 		if (h->outBuf.empty()) return IntrinsicResult::Null;
 		String out = h->outBuf;
 		h->outBuf = nullptr;

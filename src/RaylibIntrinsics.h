@@ -37,4 +37,10 @@ void ResetRaylibSettings();
 // request itself, so the host lets it finish rather than cutting it off.
 extern bool scriptPollsWindowClose;
 
+// Set when WindowShouldClose returns true to the script, so that the host can
+// tell a script that chose to ignore a close request (perhaps because the user
+// cancelled it) from one that never noticed.  The host clears this once the
+// request is over.
+extern bool scriptSawWindowClose;
+
 #endif // RAYLIBINTRINSICS_H

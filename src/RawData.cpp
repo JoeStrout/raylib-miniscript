@@ -15,13 +15,13 @@
 
 namespace MiniScript {
 
-// MS2 has no exceptions: intrinsics report runtime errors via the VM and return.
-// This helper mirrors the old RuntimeException/IndexException(...).raise() sites.
-static IntrinsicResult raiseError(Context context, const char* msg) {
-	context.vm.RaiseRuntimeError(msg);
-	return IntrinsicResult::Null;
+static IntrinsicResult NoBufferError() {
+	return IntrinsicResult(ErrorTypes::FileError("RawData has no buffer"));
 }
 
+static IntrinsicResult BoundsError() {
+	return IntrinsicResult(ErrorTypes::FileError("index out of bounds"));
+}
 
 // Check if this system is little endian
 static bool IsSystemLittleEndian() {
@@ -288,6 +288,11 @@ static void BinaryDataFinalizer(void* p) {
     delete (BinaryData*)p;
 }
 
+static bool IsLittleEndian(ValueDict map) {
+    Value v = map.Lookup(kLittleEndian(), Value::one);
+    return v.IsNull() || v.BoolValue();
+}
+
 static Value MakeHandle(BinaryData* data) {
     return Value::NewHandle(data, BinaryDataFinalizer);
 }
@@ -304,9 +309,7 @@ static BinaryData* HandleData(Value handleVal) {
 // Helper: get BinaryData from a RawData object
 static BinaryData* GetBinaryData(Context context) {
     Value self = context.GetVar(String("self"));
-    if (self.Type() != ValueType::Map) {
-        { context.vm.RaiseRuntimeError("RawData required for self parameter"); return nullptr; }
-    }
+    if (self.Type() != ValueType::Map) return nullptr;
 
     ValueDict map = self.GetDict();
     Value handleVal = map.Lookup(kHandle(), Value::Null);
@@ -315,10 +318,7 @@ static BinaryData* GetBinaryData(Context context) {
     if (data == nullptr) return nullptr;
 
     // Update littleEndian from the map
-    Value leVal = map.Lookup(kLittleEndian(), Value::one);
-    if (data != nullptr) {
-        data->littleEndian = leVal.BoolValue();
-    }
+    data->littleEndian = IsLittleEndian(map);
 
     return data;
 }
@@ -343,10 +343,11 @@ static bool IsRawData(Value v) {
 // if the new size is zero.  Shared by rd.resize and the rd.len setter.
 static IntrinsicResult ResizeRawData(Context context, int newSize) {
     if (newSize < 0) {
-        return raiseError(context, "size must be >= 0");
+        return IntrinsicResult(ErrorTypes::RuntimeError("size must be >= 0"));
     }
 
     Value self = context.GetArg(0);
+    if (self.Type() != ValueType::Map) return IntrinsicResult(ErrorTypes::TypeError("RawData", self));
     ValueDict map = self.GetDict();
     BinaryData* oldData = GetBinaryData(context);
 
@@ -365,11 +366,11 @@ static IntrinsicResult ResizeRawData(Context context, int newSize) {
     // Create new data or resize existing
     if (oldData == nullptr) {
         BinaryData* newData = BinaryData::New(newSize);
-        if (newData == nullptr) return raiseError(context, "out of memory");
+        if (newData == nullptr) return IntrinsicResult(ErrorTypes::RuntimeError("out of memory"));
         map.SetValue(kHandle(), MakeHandle(newData));
     } else {
-        if (!oldData->ownsBuffer) return raiseError(context, "Cannot resize RawData buffer that we don't own");
-        if (!oldData->Resize(newSize)) return raiseError(context, "out of memory");
+        if (!oldData->ownsBuffer) return IntrinsicResult(ErrorTypes::RuntimeError("Cannot resize RawData buffer that we don't own"));
+        if (!oldData->Resize(newSize)) return IntrinsicResult(ErrorTypes::RuntimeError("out of memory"));
     }
 
     return IntrinsicResult::Null;
@@ -415,7 +416,7 @@ static Value BuildRawDataClass() {
     f.AddParam("value");
     f.set_Code(INTRINSIC_LAMBDA {
         Value v = context.GetArg(1);
-        if (v.Type() != ValueType::Number) return raiseError(context, "number required");
+        if (v.Type() != ValueType::Number) return IntrinsicResult(ErrorTypes::TypeError("number", v));
         return ResizeRawData(context, v.IntValue());
     });
     // set the size of this RawData object in bytes (same as resize)
@@ -428,10 +429,10 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset >= data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset >= data->length) return BoundsError();
 
         return IntrinsicResult(data->GetUInt8(offset));
     });
@@ -447,10 +448,10 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         int value = context.GetArg(2).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset >= data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset >= data->length) return BoundsError();
 
         data->SetUInt8(offset, (uint8_t)value);
         return IntrinsicResult::Null;
@@ -465,10 +466,10 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset >= data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset >= data->length) return BoundsError();
 
         return IntrinsicResult(data->GetInt8(offset));
     });
@@ -484,10 +485,10 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         int value = context.GetArg(2).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset >= data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset >= data->length) return BoundsError();
 
         data->SetInt8(offset, (int8_t)value);
         return IntrinsicResult::Null;
@@ -502,10 +503,10 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 2 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 2 > data->length) return BoundsError();
 
         return IntrinsicResult(data->GetUInt16(offset));
     });
@@ -521,10 +522,10 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         int value = context.GetArg(2).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 2 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 2 > data->length) return BoundsError();
 
         data->SetUInt16(offset, (uint16_t)value);
         return IntrinsicResult::Null;
@@ -539,10 +540,10 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 2 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 2 > data->length) return BoundsError();
 
         return IntrinsicResult(data->GetInt16(offset));
     });
@@ -558,10 +559,10 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         int value = context.GetArg(2).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 2 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 2 > data->length) return BoundsError();
 
         data->SetInt16(offset, (int16_t)value);
         return IntrinsicResult::Null;
@@ -576,10 +577,10 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 4 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 4 > data->length) return BoundsError();
 
         return IntrinsicResult((double)data->GetUInt32(offset));
     });
@@ -595,10 +596,10 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         double value = context.GetArg(2).DoubleValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 4 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 4 > data->length) return BoundsError();
 
         data->SetUInt32(offset, (uint32_t)value);
         return IntrinsicResult::Null;
@@ -613,10 +614,10 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 4 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 4 > data->length) return BoundsError();
 
         return IntrinsicResult(data->GetInt32(offset));
     });
@@ -632,10 +633,10 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         int value = context.GetArg(2).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 4 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 4 > data->length) return BoundsError();
 
         data->SetInt32(offset, value);
         return IntrinsicResult::Null;
@@ -650,10 +651,10 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 4 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 4 > data->length) return BoundsError();
 
         return IntrinsicResult(data->GetFloat(offset));
     });
@@ -669,10 +670,10 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         float value = context.GetArg(2).FloatValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 4 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 4 > data->length) return BoundsError();
 
         data->SetFloat(offset, value);
         return IntrinsicResult::Null;
@@ -687,10 +688,10 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 8 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 8 > data->length) return BoundsError();
 
         return IntrinsicResult(data->GetDouble(offset));
     });
@@ -706,10 +707,10 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         double value = context.GetArg(2).DoubleValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset + 8 > data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset + 8 > data->length) return BoundsError();
 
         data->SetDouble(offset, value);
         return IntrinsicResult::Null;
@@ -726,11 +727,11 @@ static Value BuildRawDataClass() {
         int offset = context.GetArg(1).IntValue();
         int byteCount = context.GetArg(2).IntValue();
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
+        if (offset < 0 || offset > data->length) return BoundsError();
         if (byteCount < 0) byteCount = data->length - offset;
-        if (offset < 0 || byteCount < 0) return raiseError(context, "index out of range");
 
         return IntrinsicResult(data->GetUTF8(offset, byteCount));
     });
@@ -746,13 +747,11 @@ static Value BuildRawDataClass() {
     f.set_Code(INTRINSIC_LAMBDA {
         int offset = context.GetArg(1).IntValue();
         String value = context.GetArg(2).ToString();
-        if (value.empty()) return IntrinsicResult::Zero;
-
         BinaryData* data = GetBinaryData(context);
-        if (data == nullptr) return raiseError(context, "index out of range");
+        if (data == nullptr) return NoBufferError();
 
         if (offset < 0) offset += data->length;
-        if (offset < 0 || offset >= data->length) return raiseError(context, "index out of range");
+        if (offset < 0 || offset > data->length) return BoundsError();
 
         return IntrinsicResult(data->SetUTF8(offset, value));
     });
@@ -845,10 +844,7 @@ BinaryData* ValueToRawData(Value value) {
     if (data == nullptr) return nullptr;
 
     // Update littleEndian setting
-    if (data != nullptr) {
-        Value leVal = map.Lookup(kLittleEndian(), Value::one);
-        data->littleEndian = leVal.BoolValue();
-    }
+    data->littleEndian = IsLittleEndian(map);
 
     return data;
 }
@@ -881,7 +877,7 @@ BinaryData* RawDataEnsureSize(Value value, int size, String* outErr) {
         }
     }
 
-    data->littleEndian = map.Lookup(kLittleEndian(), Value::one).BoolValue();
+    data->littleEndian = IsLittleEndian(map);
     return data;
 }
 

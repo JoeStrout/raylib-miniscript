@@ -96,6 +96,10 @@ static IntrinsicResult NotOpenError() {
 	return IntrinsicResult(ErrorTypes::FileError("file is not open"));
 }
 
+static IntrinsicResult NullPathError() {
+	return IntrinsicResult(ErrorTypes::TypeError("string", Value::Null));
+}
+
 // Like OpenFileFor, but also null when the file has been closed.
 static fs::OpenFile* LiveFileFor(Value self) {
 	fs::OpenFile* file = OpenFileFor(self);
@@ -151,7 +155,7 @@ static IntrinsicResult intrinsic_readdir(Context context, IntrinsicResult partia
 
 static IntrinsicResult intrinsic_basename(Context context, IntrinsicResult partialResult) {
 	Value path = context.GetVar("path");
-	if (path.IsNull()) return IntrinsicResult::Zero;
+	if (path.IsNull()) return NullPathError();
 	String pathStr = path.ToString();
 	if (fs::IsSandboxed()) return IntrinsicResult(fs::GetFileName(pathStr));
 #if WINDOWS
@@ -168,7 +172,7 @@ static IntrinsicResult intrinsic_basename(Context context, IntrinsicResult parti
 
 static IntrinsicResult intrinsic_dirname(Context context, IntrinsicResult partialResult) {
 	Value path = context.GetVar("path");
-	if (path.IsNull()) return IntrinsicResult::Zero;
+	if (path.IsNull()) return NullPathError();
 	String pathStr = path.ToString();
 	if (fs::IsSandboxed()) {
 		// A trailing separator names the same directory, so drop it before
@@ -178,7 +182,7 @@ static IntrinsicResult intrinsic_dirname(Context context, IntrinsicResult partia
 		}
 		return IntrinsicResult(fs::StripFileName(pathStr));
 	}
-	if (pathStr.LengthB() > 0 && pathStr[pathStr.LengthB()-1] == PATHSEP) {
+	if (pathStr.LengthB() > 1 && pathStr[pathStr.LengthB()-1] == PATHSEP) {
 		pathStr = pathStr.SubstringB(0, pathStr.LengthB() - 1);
 	}
 #if WINDOWS
@@ -199,8 +203,12 @@ static IntrinsicResult intrinsic_dirname(Context context, IntrinsicResult partia
 }
 
 static IntrinsicResult intrinsic_child(Context context, IntrinsicResult partialResult) {
-	String path = context.GetVar("parentPath").ToString();
-	String filename = context.GetVar("childName").ToString();
+	Value parentPath = context.GetVar("parentPath");
+	Value childName = context.GetVar("childName");
+	if (parentPath.IsNull() || childName.IsNull()) return NullPathError();
+	String path = parentPath.ToString();
+	String filename = childName.ToString();
+	if (path.empty()) return IntrinsicResult(filename);
 	if (fs::IsSandboxed()) return IntrinsicResult(fs::PathCombine(path, filename));
 #if WINDOWS
 	String pathSep = "\\";
@@ -275,21 +283,29 @@ static IntrinsicResult intrinsic_mkdir(Context context, IntrinsicResult partialR
 }
 
 static IntrinsicResult intrinsic_rename(Context context, IntrinsicResult partialResult) {
-	String oldPath = context.GetVar("oldPath").ToString();
-	String newPath = context.GetVar("newPath").ToString();
+	Value oldVal = context.GetVar("oldPath");
+	Value newVal = context.GetVar("newPath");
+	if (oldVal.IsNull() || newVal.IsNull()) return NullPathError();
+	String oldPath = oldVal.ToString();
+	String newPath = newVal.ToString();
 	// overwriteDest: rename(2) replaces an existing destination, and this
 	// intrinsic has always done so.
 	return FileResult("move", fs::MoveOrCopy(oldPath, newPath, /*deleteSource*/ true, /*overwriteDest*/ true));
 }
 
 static IntrinsicResult intrinsic_copy(Context context, IntrinsicResult partialResult) {
-	String oldPath = context.GetVar("oldPath").ToString();
-	String newPath = context.GetVar("newPath").ToString();
+	Value oldVal = context.GetVar("oldPath");
+	Value newVal = context.GetVar("newPath");
+	if (oldVal.IsNull() || newVal.IsNull()) return NullPathError();
+	String oldPath = oldVal.ToString();
+	String newPath = newVal.ToString();
 	return FileResult("copy", fs::MoveOrCopy(oldPath, newPath, /*deleteSource*/ false, /*overwriteDest*/ true));
 }
 
 static IntrinsicResult intrinsic_remove(Context context, IntrinsicResult partialResult) {
-	String path = context.GetVar("path").ToString();
+	Value pathVal = context.GetVar("path");
+	if (pathVal.IsNull()) return NullPathError();
+	String path = pathVal.ToString();
 	return FileResult("delete", fs::Delete(path));
 }
 
@@ -319,7 +335,9 @@ static void SplitLines(const String& text, ValueList& out) {
 }
 
 static IntrinsicResult intrinsic_readLines(Context context, IntrinsicResult partialResult) {
-	String path = context.GetVar("path").ToString();
+	Value pathVal = context.GetVar("path");
+	if (pathVal.IsNull()) return NullPathError();
+	String path = pathVal.ToString();
 	String text;
 	if (!fs::ReadText(path, text)) return FileResult("readLines", "cannot open file");
 	ValueList list;
@@ -328,7 +346,9 @@ static IntrinsicResult intrinsic_readLines(Context context, IntrinsicResult part
 }
 
 static IntrinsicResult intrinsic_writeLines(Context context, IntrinsicResult partialResult) {
-	String path = context.GetVar("path").ToString();
+	Value pathVal = context.GetVar("path");
+	if (pathVal.IsNull()) return NullPathError();
+	String path = pathVal.ToString();
 	Value lines = context.GetVar("lines");
 
 	String text;
@@ -343,14 +363,18 @@ static IntrinsicResult intrinsic_writeLines(Context context, IntrinsicResult par
 }
 
 static IntrinsicResult intrinsic_loadRaw(Context context, IntrinsicResult partialResult) {
-	String path = context.GetVar("path").ToString();
+	Value pathVal = context.GetVar("path");
+	if (pathVal.IsNull()) return NullPathError();
+	String path = pathVal.ToString();
 	BinaryData* data = fs::ReadBinary(path);
-	if (data == nullptr) return IntrinsicResult::Null;
+	if (data == nullptr) return FileResult("loadRaw", "cannot open file");
 	return IntrinsicResult(RawDataToValue(data));
 }
 
 static IntrinsicResult intrinsic_saveRaw(Context context, IntrinsicResult partialResult) {
-	String path = context.GetVar("path").ToString();
+	Value pathVal = context.GetVar("path");
+	if (pathVal.IsNull()) return NullPathError();
+	String path = pathVal.ToString();
 	BinaryData* data = ValueToRawData(context.GetVar("data"));
 	if (data == nullptr) return FileResult("saveRaw", "data is not a RawData object");
 	return FileResult("saveRaw", fs::WriteBinary(path, data->bytes, data->length));
@@ -361,7 +385,9 @@ static IntrinsicResult intrinsic_saveRaw(Context context, IntrinsicResult partia
 //--------------------------------------------------------------------------------
 
 static IntrinsicResult intrinsic_fopen(Context context, IntrinsicResult partialResult) {
-	String path = context.GetVar("path").ToString();
+	Value pathVal = context.GetVar("path");
+	if (pathVal.IsNull()) return NullPathError();
+	String path = pathVal.ToString();
 	Value modeVal = context.GetVar("mode");
 	String mode = modeVal.ToString();
 
@@ -396,8 +422,10 @@ static IntrinsicResult intrinsic_fclose(Context context, IntrinsicResult partial
 	fs::OpenFile* file = LiveFileFor(context.GetVar("self"));
 	// Close is where a handle's writes actually reach the disk, so a script
 	// that never closes never persists anything.
-	if (file != nullptr) file->Close();
-	return IntrinsicResult::Null;
+	if (file == nullptr) return IntrinsicResult::Null;
+	file->error = String();
+	file->Close();
+	return FileResult("close", file->error);
 }
 
 static IntrinsicResult intrinsic_isOpen(Context context, IntrinsicResult partialResult) {
@@ -538,14 +566,12 @@ static IntrinsicResult intrinsic_mountAppData(Context context, IntrinsicResult p
 // is not what is running, before the latch as well as after: there is no
 // reason for anyone else to call them, and a host that wants to mount a host
 // path at boot does so in C++ or with -usr.
-static bool RequireTrusted(Context& context, const char* what) {
-	if (sandbox::IsTrustedRunning()) return true;
-	context.vm.RaiseRuntimeError(String(what) + ": only the trusted interpreter can do this");
-	return false;
+static IntrinsicResult NotTrustedError(const char* what) {
+	return IntrinsicResult(ErrorTypes::RuntimeError(String(what) + ": only the trusted interpreter can do this"));
 }
 
 static IntrinsicResult intrinsic_mountHost(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "file.mountHost")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("file.mountHost");
 	String hostPath = context.GetVar("hostPath").ToString();
 	String mountName = context.GetVar("mountName").ToString();
 	// Remembered, like a drop: this is the user choosing a disk.
@@ -553,12 +579,11 @@ static IntrinsicResult intrinsic_mountHost(Context context, IntrinsicResult part
 }
 
 static IntrinsicResult intrinsic_mountBytes(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "file.mountBytes")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("file.mountBytes");
 	BinaryData* data = ValueToRawData(context.GetVar("data"));
 	String mountName = context.GetVar("mountName").ToString();
 	if (data == nullptr) {
-		context.vm.RaiseRuntimeError("file.mountBytes: data must be a RawData");
-		return IntrinsicResult::Null;
+		return IntrinsicResult(ErrorTypes::RuntimeError("file.mountBytes: data must be a RawData"));
 	}
 	return IntrinsicResult(Value::Truth(userdisks::MountBytes(mountName, data->bytes, data->length)));
 }
@@ -577,7 +602,7 @@ static IntrinsicResult intrinsic_unmount(Context context, IntrinsicResult partia
 }
 
 static IntrinsicResult intrinsic_trustedUnmount(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "env.unmount")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("env.unmount");
 	String mountName = context.GetVar("mountName").ToString();
 	return IntrinsicResult(Value::Truth(userdisks::UnmountUserDisk(mountName)));
 }
@@ -587,7 +612,7 @@ static IntrinsicResult intrinsic_trustedUnmount(Context context, IntrinsicResult
 // interpreter can tell when two slots hold the same disk, or when it is about
 // to overwrite one that is mounted.  Trusted only: it is a host path.
 static IntrinsicResult intrinsic_trustedMountSource(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "env.mountSource")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("env.mountSource");
 	String mountName = context.GetVar("mountName").ToString();
 	if (!userdisks::IsUserMountName(mountName)) return IntrinsicResult(String());
 	fs::Backend* backend = fs::MountedBackend(mountName);
@@ -599,7 +624,7 @@ static IntrinsicResult intrinsic_trustedMountSource(Context context, IntrinsicRe
 // all), "read", or "".  Asking clears it.  For disk activity lights; trusted
 // only because the one asker should not have its answers taken by another.
 static IntrinsicResult intrinsic_trustedDiskActivity(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "env.diskActivity")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("env.diskActivity");
 	String mountName = context.GetVar("mountName").ToString();
 	if (!userdisks::IsUserMountName(mountName)) return IntrinsicResult(String());
 	fs::Backend* backend = fs::MountedBackend(mountName);
@@ -660,7 +685,7 @@ static IntrinsicResult intrinsic_clearDroppedFiles(Context context, IntrinsicRes
 }
 
 static IntrinsicResult intrinsic_trustedMountDropped(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "env.mountDropped")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("env.mountDropped");
 	return intrinsic_mountDropped(context, partialResult);
 }
 
@@ -668,7 +693,7 @@ static IntrinsicResult intrinsic_trustedMountDropped(Context context, IntrinsicR
 // dialog that is open when something is dropped can go to it.  Trusted only,
 // like every host path.
 static IntrinsicResult intrinsic_trustedDroppedPath(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "env.droppedPath")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("env.droppedPath");
 	userdisks::PollDroppedFiles();
 	const std::vector<userdisks::DroppedFile>& files = userdisks::DroppedFiles();
 	long index = context.GetVar("index").IntValue();
@@ -717,7 +742,7 @@ static bool HasPrefixDir(const std::string& path, const char* dir) {
 #endif
 
 static IntrinsicResult intrinsic_trustedDrives(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "env.drives")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("env.drives");
 	DriveList drives;
 #if WINDOWS
 	DWORD mask = GetLogicalDrives();
@@ -773,7 +798,7 @@ static IntrinsicResult intrinsic_trustedDrives(Context context, IntrinsicResult 
 }
 
 static IntrinsicResult intrinsic_trustedClearDroppedFiles(Context context, IntrinsicResult partialResult) {
-	if (!RequireTrusted(context, "env.clearDroppedFiles")) return IntrinsicResult::Null;
+	if (!sandbox::IsTrustedRunning()) return NotTrustedError("env.clearDroppedFiles");
 	return intrinsic_clearDroppedFiles(context, partialResult);
 }
 
@@ -978,7 +1003,7 @@ void AddFileModuleIntrinsics() {
 	i.AddParam("path");
 	i.set_Code(&intrinsic_loadRaw);
 	fileModule.SetValue("loadRaw", WithNote(i,
-		"Load a binary file, returning a RawData object (or null on failure)"));
+		"Load a binary file, returning a RawData object (or an error if the file cannot be read)"));
 
 	// Save a RawData object to a binary file
 	i = Intrinsic::Create("");
@@ -1071,6 +1096,7 @@ void AddFileModuleIntrinsics() {
 	i.set_Code(&intrinsic_fclose);
 	fileHandleClass.SetValue("close", WithNote(i,
 		"Close the file handle, writing any changes to the disk.  "
+		"Returns null on success, or an error.  "
 		"Closing a handle that is already closed does nothing."));
 
 	// Get whether the file handle is still open
@@ -1105,7 +1131,7 @@ void AddFileModuleIntrinsics() {
 	i.set_Code(&intrinsic_fread);
 	fileHandleClass.SetValue("read", WithNote(i,
 		"Read up to codePointCount characters from the file (or all remaining if -1); "
-		"returns null on failure"));
+		"returns an empty string at the end of the file, or null if the file is not open for reading"));
 
 	// Read the next line from the file
 	i = Intrinsic::Create("");

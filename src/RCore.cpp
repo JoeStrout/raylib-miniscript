@@ -312,6 +312,7 @@ static AutomationEventList* GetAutomationEventListPtr(Value value) {
 // raylib records into the list SetAutomationEventList was given, through a
 // pointer into its resource box; this keeps that box alive meanwhile.
 bool scriptPollsWindowClose = false;
+bool scriptSawWindowClose = false;
 
 // SetConfigFlags made with the window already open, which only happens after a
 // restart (a script's InitWindow normally comes after its SetConfigFlags).
@@ -712,6 +713,7 @@ void ResetRaylibCallbackBridge() {
 void ResetRCoreState() {
 	ResetRaylibCallbackBridge();
 	scriptPollsWindowClose = false;
+	scriptSawWindowClose = false;
 	pendingConfigFlags = 0;
 	if (automationEventRecording) StopAutomationEventRecording();
 	automationEventRecording = false;
@@ -2203,7 +2205,9 @@ void AddRCoreMethods(ValueDict& raylibModule) {
 		// The answer is the same without it: there's no window to close.
 		return IntrinsicResult(false);
 #else
-		return IntrinsicResult(WindowShouldClose());
+		bool shouldClose = WindowShouldClose();
+		if (shouldClose) scriptSawWindowClose = true;
+		return IntrinsicResult(shouldClose);
 #endif
 	});
 	raylibModule.SetValue("WindowShouldClose", WithNote(i,

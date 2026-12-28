@@ -1002,7 +1002,7 @@
 |open |**path**, **mode**="r+" |Open a file; returns a FileHandle, or an error on failure.  The default mode "r+" opens for reading and writing, creating the file if needed. |
 |readLines |**path** |Read all lines from a text file, returning a list of strings (or an error if the file cannot be read) |
 |writeLines |**path**, **lines** |Write a list of strings (or one string) to a text file, a line each.  Returns null on success, or an error. |
-|loadRaw |**path** |Load a binary file, returning a RawData object (or null on failure) |
+|loadRaw |**path** |Load a binary file, returning a RawData object (or an error if the file cannot be read) |
 |saveRaw |**path**, **data** |Save a RawData object to a binary file.  Returns null on success, or an error. |
 |enterSandbox | |Enter sandbox mode (one-way; there is no way back) |
 |mountAppData |**mountName**="usr", **folderName** |Mount a folder of this application's own data as /usr or /usr2; returns true on success.  Removed by enterSandbox |
@@ -1019,11 +1019,11 @@
 
 |Name | Parameters | Purpose |
 |-----|------------|---------|
-|close | |Close the file handle, writing any changes to the disk.  Closing a handle that is already closed does nothing. |
+|close | |Close the file handle, writing any changes to the disk.  Returns null on success, or an error.  Closing a handle that is already closed does nothing. |
 |isOpen | |Get whether the file handle is still open |
 |write |**data** |Write a string to the file; returns the number of bytes written (0 on error), or an error if the file is not open |
 |writeLine |**data** |Write a string followed by a newline to the file; returns the number of bytes written (0 on error), or an error if the file is not open |
-|read |**codePointCount**=-1 |Read up to codePointCount characters from the file (or all remaining if -1); returns null on failure |
+|read |**codePointCount**=-1 |Read up to codePointCount characters from the file (or all remaining if -1); returns an empty string at the end of the file, or null if the file is not open for reading |
 |readLine | |Read the next line from the file, or null at the end of the file (an error if the file is not open) |
 |position | |Get the current read/write position in the file (an error if the file is not open) |
 |seek |**pos**=0 |Move the read/write position within the file (an error if the file is not open) |

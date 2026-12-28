@@ -598,6 +598,12 @@ int main(int argc, char *argv[]) {
 	// cleanup afterwards.  So on a close request we keep stepping such a script
 	// until it finishes -- but only for a grace period, in case it never does.
 	// A script that never polls (a bare `while true`) is ended at once.
+	//
+	// raylib drops a close request at the next frame.  If the script saw it, and
+	// is still drawing frames, then it chose to carry on (say, the user answered
+	// Cancel to "Save changes?"), so the next request gets a grace period of its
+	// own.  But if it didn't see it, then the deadline stands, so that the user
+	// can still close a script stuck somewhere that doesn't poll.
 	const double kCloseGraceSeconds = 2.0;
 	double closeDeadline = -1;
 	while (true) {
@@ -609,6 +615,9 @@ int main(int argc, char *argv[]) {
 				if (scriptState != RUNNING || !scriptPollsWindowClose) break;
 				if (closeDeadline < 0) closeDeadline = GetTime() + kCloseGraceSeconds;
 				else if (GetTime() > closeDeadline) break;
+			} else if (scriptSawWindowClose) {
+				closeDeadline = -1;
+				scriptSawWindowClose = false;
 			}
 		} else if (scriptState == ERRORED || scriptState == COMPLETE) {
 			// Headless script: nothing to keep on screen, so we're done.

@@ -490,6 +490,7 @@ private:
 	bool readable = false;
 	bool writable = false;
 	bool needSave = false;
+	bool appending = false;
 };
 
 //--------------------------------------------------------------------------------
