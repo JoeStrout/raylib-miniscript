@@ -53,7 +53,7 @@ else()
     target_compile_definitions(raylib PRIVATE
         PLATFORM_DESKTOP_GLFW GRAPHICS_API_OPENGL_33)
     target_compile_options(raylib PRIVATE
-        -std=c99 -O1)
+        -std=c99 $<$<CONFIG:Release>:-O1> $<$<CONFIG:MinSizeRel>:-O1>)
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # Not _GNU_SOURCE: on glibc 2.38+ it redirects sscanf, strtol, ... to

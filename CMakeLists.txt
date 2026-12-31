@@ -214,8 +214,10 @@ else()
     # Desktop build (Mac/Win/Linux)
     #---------------------------------------------------------------------------
     target_compile_options(raylib-miniscript PRIVATE
-        -O2
-        -Wall
+        $<$<CONFIG:Release>:-O2>
+        $<$<CONFIG:MinSizeRel>:-O2>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
         -DPLATFORM_DESKTOP
         -fexceptions
     )

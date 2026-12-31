@@ -512,7 +512,13 @@ int main(int argc, char *argv[]) {
 	// outlives the script whenever a window is open, so buffered output would
 	// be lost if the app is killed instead of closed.  Must come before the
 	// first printf.
+#if !(_WIN32 || _WIN64)
 	setvbuf(stdout, nullptr, _IOLBF, 0);
+#else
+	// Windows doesn't let us line-buffer stdout, so turn off buffering instead.
+	// (We still have to pass it a valid buffer size, but it won't affect anything.)
+	setvbuf(stdout, nullptr, _IONBF, BUFSIZ);
+#endif
 
 	// Bring up the MiniScript runtime before ANY Value/String/GC operation
 	// (including the env-var setup below and InitMiniScript).  In MS1 strings
