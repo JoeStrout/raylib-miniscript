@@ -255,3 +255,35 @@ For Linux, also pass `-DZIG_SYSROOT=$PWD/build/sysroot/linux-x86_64`.
   toolchain file.
 - **Linux link errors about X11 or curl**: the sysroot is incomplete.  Run
   `scripts/make-linux-sysroot.sh <arch>` again.
+
+---
+
+## 3. Packaging a release
+
+```
+scripts/build-cross.sh clean all
+scripts/build-web.sh clean
+scripts/package-release.sh all
+```
+
+The last script packs what the first two built into `build/dist/`:
+
+| Archive                          | Contents                    |
+|----------------------------------|-----------------------------|
+| `raylib-miniscript-mac.zip`      | `mac-arm64` build, signed and notarized |
+| `raylib-miniscript-win.zip`      | `windows-x86_64` build      |
+| `raylib-miniscript-linux.tar.gz` | `linux-x86_64` build        |
+| `raylib-miniscript-web.zip`      | web build, with loose assets |
+
+Each also holds a README, the licenses, and the files git tracks in `assets/`.
+The script stops if a build is older than the source, and warns about uncommitted
+changes.  It doesn't publish anything; if all is well, it prints the
+`gh release create` command to use.
+
+Signing uses the credentials in miniscript2's `tools/signing.secret` (its
+`tools/build.sh` explains the format), or in the file named by the `SIGNING_FILE`
+environment variable.  Without them you still get a Mac archive, but macOS will
+block it when downloaded.
+
+The version number is in two places: `hostVersion` in `src/main.cpp`, which is
+what scripts see and what names the release, and `project()` in `CMakeLists.txt`.
