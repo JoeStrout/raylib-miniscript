@@ -849,6 +849,10 @@ BinaryData* ValueToRawData(Value value) {
     return data;
 }
 
+bool IsEmptyRawData(Value value) {
+    return IsRawData(value) && value.GetDict().Lookup(kHandle(), Value::Null).IsNull();
+}
+
 BinaryData* RawDataEnsureSize(Value value, int size, String* outErr) {
     if (value.Type() != ValueType::Map) {
         *outErr = "RawData required";

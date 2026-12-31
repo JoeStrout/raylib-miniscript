@@ -84,6 +84,11 @@ Value RawDataClass();
 Value RawDataToValue(BinaryData* data);
 BinaryData* ValueToRawData(Value value);
 
+// Return true if value is a RawData with no buffer: a bare `new RawData`, or one
+// resized to 0.  ValueToRawData returns null for these, as it does for things
+// that aren't a RawData at all; use this where 0 bytes of data is acceptable.
+bool IsEmptyRawData(Value value);
+
 // Make sure a RawData value has a buffer of at least `size` bytes, creating one
 // (for a bare `new RawData`, which has none) or growing one as needed.  A
 // buffer we merely borrow is never reallocated: growing that would free memory

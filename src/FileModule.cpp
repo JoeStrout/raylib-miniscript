@@ -376,8 +376,12 @@ static IntrinsicResult intrinsic_saveRaw(Context context, IntrinsicResult partia
 	Value pathVal = context.GetVar("path");
 	if (pathVal.IsNull()) return NullPathError();
 	String path = pathVal.ToString();
-	BinaryData* data = ValueToRawData(context.GetVar("data"));
-	if (data == nullptr) return FileResult("saveRaw", "data is not a RawData object");
+	Value dataVal = context.GetVar("data");
+	BinaryData* data = ValueToRawData(dataVal);
+	if (data == nullptr) {
+		if (!IsEmptyRawData(dataVal)) return FileResult("saveRaw", "data is not a RawData object");
+		return FileResult("saveRaw", fs::WriteBinary(path, nullptr, 0));
+	}
 	return FileResult("saveRaw", fs::WriteBinary(path, data->bytes, data->length));
 }
 
