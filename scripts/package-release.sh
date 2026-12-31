@@ -2,7 +2,7 @@
 
 # Package finished builds into the archives people download from the Releases page.
 #
-# Usage: scripts/package-release.sh all | mac|windows|linux|web ...
+# Usage: scripts/package-release.sh [--preview N] all | mac|windows|linux|web ...
 #
 #   mac      build/mac-arm64       -> build/dist/raylib-miniscript-mac.zip
 #   windows  build/windows-x86_64  -> build/dist/raylib-miniscript-win.zip
@@ -12,6 +12,10 @@
 # This builds nothing and publishes nothing.  Build first:
 #   scripts/build-cross.sh clean all
 #   scripts/build-web.sh clean
+#
+# --preview N labels this preview N of the coming version: in the README, and in
+# the tag (v1.0-preview-N) and pre-release mark of the release command printed at
+# the end.  The binaries themselves still report the plain version number.
 #
 # Each archive unpacks to one folder with the engine, a README, the licenses, the
 # assets folder, and (except on web) the profile viewer.  Assets are taken from the files git tracks, not from the
@@ -42,15 +46,24 @@ warn() { echo -e "${YELLOW}Warning: $1${NC}"; WARNINGS=$((WARNINGS + 1)); }
 WARNINGS=0
 
 TARGETS=()
-for arg in "$@"; do
-    case "$arg" in
+PREVIEW=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --preview)
+            shift
+            PREVIEW="${1:-}"
+            if ! [[ "$PREVIEW" =~ ^[1-9][0-9]*$ ]]; then
+                echo "--preview needs a number, such as: --preview 1"
+                TARGETS=(); break
+            fi ;;
         all) TARGETS+=(mac windows linux web) ;;
-        mac|windows|linux|web) TARGETS+=("$arg") ;;
-        *) echo "Unknown argument: $arg"; TARGETS=(); break ;;
+        mac|windows|linux|web) TARGETS+=("$1") ;;
+        *) echo "Unknown argument: $1"; TARGETS=(); break ;;
     esac
+    shift
 done
 if [ ${#TARGETS[@]} -eq 0 ]; then
-    echo "Usage: scripts/package-release.sh all | mac|windows|linux|web ..."
+    echo "Usage: scripts/package-release.sh [--preview N] all | mac|windows|linux|web ..."
     exit 1
 fi
 
@@ -61,7 +74,17 @@ RAYLIB_VERSION=$(sed -n 's/^#define RAYLIB_VERSION  *"\([^"]*\)".*/\1/p' raylib/
 [ -n "$VERSION" ] || fail "can't find hostVersion in src/main.cpp"
 [ -n "$MS_VERSION" ] || fail "can't find MiniScriptVersion in MiniScript2/generated/CoreIntrinsics.g.cpp"
 [ -n "$RAYLIB_VERSION" ] || fail "can't find RAYLIB_VERSION in raylib/src/raylib.h"
-echo "$NAME $VERSION (MiniScript $MS_VERSION, raylib $RAYLIB_VERSION)"
+
+# What to call this release: "1.0", or "1.0 preview 1".
+LABEL_VERSION="$VERSION"
+TAG="v$VERSION"
+RELEASE_KIND="--latest"
+if [ -n "$PREVIEW" ]; then
+    LABEL_VERSION="$VERSION preview $PREVIEW"
+    TAG="v$VERSION-preview-$PREVIEW"
+    RELEASE_KIND="--prerelease"
+fi
+echo "$NAME $LABEL_VERSION (MiniScript $MS_VERSION, raylib $RAYLIB_VERSION)"
 
 #-------------------------------------------------------------------------------
 # Checks
@@ -156,7 +179,7 @@ Ubuntu 20.04), X11 or XWayland, libcurl, and OpenGL 3.3." ;;
             REQUIRES="A current web browser, with WebGL 2." ;;
     esac
     cat <<EOF
-$NAME $VERSION for $LABEL
+$NAME $LABEL_VERSION for $LABEL
 (with MiniScript $MS_VERSION and raylib $RAYLIB_VERSION)
 
 Create video games in MiniScript, powered by raylib graphics.
@@ -323,6 +346,7 @@ if [ "$WARNINGS" -gt 0 ]; then
 else
     echo -e "${GREEN}All done.${NC}  Test the archives, push this commit, and then release them with:"
     echo ""
-    echo "  gh release create v$VERSION ${ARCHIVES[*]} \\"
-    echo "    --target $(git rev-parse HEAD) --title \"$NAME $VERSION\" --notes-file NOTES.md"
+    echo "  gh release create $TAG ${ARCHIVES[*]} \\"
+    echo "    --target $(git rev-parse HEAD) $RELEASE_KIND \\"
+    echo "    --title \"$NAME $LABEL_VERSION\" --notes-file NOTES.md"
 fi

@@ -280,6 +280,11 @@ The script stops if a build is older than the source, and warns about uncommitte
 changes.  It doesn't publish anything; if all is well, it prints the
 `gh release create` command to use.
 
+For a preview release, use `scripts/package-release.sh --preview 1 all` (then 2,
+and so on).  The READMEs say "preview 1", and the release command uses the tag
+`v1.0-preview-1` and marks it as a pre-release.  The binaries still report the
+plain version number.
+
 Signing uses the credentials in miniscript2's `tools/signing.secret` (its
 `tools/build.sh` explains the format), or in the file named by the `SIGNING_FILE`
 environment variable.  Without them you still get a Mac archive, but macOS will
