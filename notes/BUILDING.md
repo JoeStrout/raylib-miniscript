@@ -121,9 +121,8 @@ it, so a change may break it without our noticing.  If you want to try:
    copied to `build/windows-msvc` itself.  Run it from the project folder, or
    move the two together before you share the build.
 
-3. Expect a lot of warnings.  `CMakeLists.txt` and `cmake/raylib.cmake` pass
-   GCC/Clang flags; MSVC ignores the ones it doesn't know, but reads `-Wall` as
-   "every possible warning".  Look for the errors.
+3. Expect some warnings about unknown options.  `CMakeLists.txt` and
+   `cmake/raylib.cmake` pass a few GCC/Clang flags, which MSVC ignores.
 4. An error is most likely to be a POSIX function or constant that MinGW
    provides and MSVC doesn't.  The fix usually belongs in the
    `#if _WIN32 || _WIN64` block near the top of the source file.
