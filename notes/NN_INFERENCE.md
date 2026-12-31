@@ -330,7 +330,7 @@ you can bisect it in Python.
 
 **On the MiniScript side**, have the exporter also emit a handful of real
 positions with the outputs the framework produced for them, and assert against
-them in a test script (`assets/aznet_test.ms`):
+them in a test script:
 
 ```
 checked 8 positions

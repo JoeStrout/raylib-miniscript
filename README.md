@@ -93,11 +93,3 @@ Design notes for the larger additions live in [notes/](notes/): `MATRIX_DESIGN.m
 ### Resource handles
 
 Native raylib objects (images, textures, fonts, sounds, models, and so on) are exposed to script as maps whose `_handle` field is an opaque handle.  Scripts can't forge a handle from a number, and a handle of the wrong type is rejected.  As in the C API, resources are released explicitly with the matching `Unload*` call; after that, every copy of the object is dead, and using it is a harmless no-op.  Alternatively, `autoUnload` flags a resource to be unloaded automatically once nothing refers to it any more (supported for most simple resource types; see [API_DOC.md](API_DOC.md)).
-
-## Tests
-
-Headless C++ tests live in `tests/`.  They are not built by `scripts/build-desktop.sh`; build and run them via CMake, e.g.:
-```
-cmake --build build/mac-arm64 --target handle_tests interp_tests fs_tests
-./build/mac-arm64/handle_tests
-```

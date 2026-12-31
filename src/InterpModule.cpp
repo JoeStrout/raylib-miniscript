@@ -15,7 +15,7 @@
 //
 //  This file deliberately depends on nothing but MiniScript (and Sandbox.cpp,
 //  which depends on nothing else either) -- no raylib, none of the rest of
-//  src/ -- so that tests/interp_tests.cpp can exercise it.
+//  src/ -- so it can be built and exercised on its own.
 //
 
 #include "InterpModule.h"

@@ -151,7 +151,7 @@ What survives is the shape of the `setGlobals` loop: enumerate the source map
 without mutating it.  That is now simply a complete enumeration, since every
 global is a slot the map views — plain map iteration sees all of them, including
 the names a seeded shell was itself seeded with, so an interpreter can seed a
-child in turn.  `tests/interp_tests.cpp` covers the lot.
+child in turn.
 
 Seeding is the whole isolation story.  The child gets the library layer and
 whatever else the shell chooses to publish, and nothing else.  A program that
@@ -340,14 +340,11 @@ rather than working around them in the host.  What is left:
 
 ## Implementation order
 
-1. **Done** — the seeding spike, in `tests/interp_tests.cpp`
-   (`cmake --build build/mac-arm64 --target interp_tests && ./build/mac-arm64/interp_tests`).
-   The design holds; `seedGlobals` and `readGlobal` there are the prototypes of
-   `p.setGlobals` and `p.getGlobal`.
+1. **Done** — the seeding spike.  The design holds; its `seedGlobals` and
+   `readGlobal` were the prototypes of `p.setGlobals` and `p.getGlobal`.
 2. **Done** — `src/InterpModule.{h,cpp}`, the class behind
    `AddInterpIntrinsics()`, registered by default (`MS_ENABLE_INTERP`, ON),
-   since Mini Micro 2 runs on the stock binary.  The second half of
-   `tests/interp_tests.cpp` drives it from MiniScript, the way the shell will.
+   since Mini Micro 2 runs on the stock binary.
    See **Departures from this plan** for the one place the implementation does
    not match what is written above.
 3. `mm/console.ms` — the most mechanical port, testable against a stub that

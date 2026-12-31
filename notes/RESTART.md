@@ -4,8 +4,8 @@ A design note for one new intrinsic: `restart`, which tears down everything a
 script has built and runs the boot script again from the top, in the same
 window.
 
-Status: implemented (desktop).  `Teardown` and `Restart` are in `main.cpp`;
-`tests/restart_window.ms` is the end-to-end test.  Not yet tried on web.
+Status: implemented (desktop).  `Teardown` and `Restart` are in `main.cpp`.
+Not yet tried on web.
 
 ## What it is for
 
@@ -319,7 +319,7 @@ then moves and resizes the window, writes a marker file, and calls `restart`.
 The second run checks the resource counters are zero, the window kept its
 place, and each of the rest is back to its launch value; then it exits.
 Run it under the address sanitizer once, and in a loop of a hundred restarts
-watching memory.  (Done: `tests/restart_window.ms`, four runs, 78 checks.
+watching memory.  (Done: four runs, 78 checks.
 Not yet done: the sanitizer and the hundred-restart soak; music, http and
 `mountAppData` are not in the test.)
 

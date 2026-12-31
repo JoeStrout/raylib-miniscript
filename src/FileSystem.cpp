@@ -28,6 +28,9 @@
 	#define PATHSEP '\\'
 	#define getcwd _getcwd
 	#define chdir _chdir
+	#ifndef PATH_MAX
+		#define PATH_MAX MAX_PATH  // MinGW defines PATH_MAX, but MSVC doesn't
+	#endif
 #else
 	#include <dirent.h>
 	#include <limits.h>

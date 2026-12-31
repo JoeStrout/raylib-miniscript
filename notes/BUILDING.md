@@ -32,8 +32,7 @@ folder for each target, named `<os>-<arch>`.  Nothing is shared between them:
 
 The architecture names are `x86_64` and `arm64`, whatever a tool calls them
 (zig says `aarch64`, Debian says `amd64`).  `build-desktop.sh` builds for the
-machine it runs on, so its folder depends on the machine; it is also where the
-headless tests are built.
+machine it runs on, so its folder depends on the machine.
 
 What we ship today is `mac-arm64`, `windows-x86_64` and `linux-x86_64`
 (`build-cross.sh all`).  The other targets build, but are untested.  Possible
@@ -74,8 +73,6 @@ This makes an arm64 binary (`build/mac-x86_64` on an Intel Mac) for macOS 13.6 o
 libcurl and graphics use the system OpenGL framework, so there is nothing else
 to install.
 
-The headless tests are built separately; see the README's "Tests" section.
-
 ### Linux
 
 Install a compiler, CMake, and the X11, OpenGL and curl development packages.
@@ -94,12 +91,45 @@ libXcursor-devel libXi-devel mesa-libGL-devel libcurl-devel`.)  Then run
 
 ### Windows
 
-The code uses GCC/Clang extensions and flags, so it does not build with MSVC.
-The likely route is [MSYS2](https://www.msys2.org/)'s UCRT64 environment
-(`pacman -S mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake make`)
-running `scripts/build-desktop.sh` from its shell.  This has not been tried
-yet.  Zig (section 2) also runs on Windows, and it is the tested way to make
-a Windows build.
+**Zig is the supported way to build for Windows.**  It is how the release
+executable is made and tested:
+
+```
+scripts/build-cross.sh windows    # makes build/windows-x86_64/raylib-miniscript.exe
+```
+
+We run this on a Mac; see section 2 for setup and details.  The script needs a
+Unix-style shell, so on a Windows PC the likely route is
+[WSL](https://learn.microsoft.com/windows/wsl/), with Zig and CMake installed
+inside it.  We haven't tried that yet.
+
+**MSVC may work, but is not officially supported.**  We don't build or test with
+it, so a change may break it without our noticing.  If you want to try:
+
+1. Do the source setup listed at the top of this file.  In place of the
+   `MiniScript2` symlink, you can make a directory junction from a Command
+   Prompt: `mklink /J MiniScript2 ..\miniscript2`.
+2. From a Visual Studio developer prompt in the project folder, configure and
+   build in a folder of its own:
+
+   ```
+   cmake -S . -B build/windows-msvc -A x64
+   cmake --build build/windows-msvc --config Release
+   ```
+
+   Visual Studio puts the executable in a `Release` subfolder, but `assets` is
+   copied to `build/windows-msvc` itself.  Run it from the project folder, or
+   move the two together before you share the build.
+
+3. Expect a lot of warnings.  `CMakeLists.txt` and `cmake/raylib.cmake` pass
+   GCC/Clang flags; MSVC ignores the ones it doesn't know, but reads `-Wall` as
+   "every possible warning".  Look for the errors.
+4. An error is most likely to be a POSIX function or constant that MinGW
+   provides and MSVC doesn't.  The fix usually belongs in the
+   `#if _WIN32 || _WIN64` block near the top of the source file.
+
+Reports and small fixes for MSVC are welcome, as long as the Zig build still
+works.
 
 ### Web
 

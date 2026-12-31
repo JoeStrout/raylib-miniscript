@@ -23,6 +23,9 @@ Thumbs.db
 # Personal scripts
 scripts/sync-test-machine.sh
 
+# Local tests
+/tests/
+
 # Claude stuff
 .claude
 memory

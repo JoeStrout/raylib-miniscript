@@ -4,7 +4,7 @@
 //
 //  The sandbox latch and the trusted interpreter's privilege, in one place that
 //  depends on nothing but MiniScript -- so the file system layer, the bindings,
-//  and the Interp class (which must build without raylib, for interp_tests) can
+//  and the Interp class (which must build without raylib) can
 //  all ask the same questions.  See notes/SANDBOXING.md.
 //
 //  Two different questions, and callers must pick the right one:

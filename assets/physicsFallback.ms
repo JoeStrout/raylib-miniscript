@@ -4,7 +4,7 @@
 // this and sets physicsCore = physicsFallback, so the two are interchangeable.
 //
 // Keep the two in step.  The C++ does the same arithmetic in the same order,
-// so a scene gives the same result with either (physicsBench.ms checks).
+// so a scene gives the same result with either.
 //
 // Everything works on Matrix values, but reads them into plain lists first
 // (getColumn), which are much faster than a Matrix for one element at a time.

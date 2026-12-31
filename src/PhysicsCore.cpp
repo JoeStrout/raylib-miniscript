@@ -7,9 +7,8 @@
 //  assets/physicsFallback.ms is the same API in MiniScript, which physics.ms
 //  uses when this module isn't present.  Keep the two in step: each function
 //  here does the same arithmetic in the same order as its namesake there, so
-//  a scene gives the same result either way (assets/physicsBench.ms checks
-//  this) -- exactly, unless the compiler fuses multiply-adds (as it may on
-//  ARM), which rounds differently.
+//  a scene gives the same result either way -- exactly, unless the compiler
+//  fuses multiply-adds (as it may on ARM), which rounds differently.
 //
 //  Data is passed as Matrix values:
 //

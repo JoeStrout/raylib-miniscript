@@ -1,5 +1,5 @@
-// rmodels_smoke.ms
-// Quick runtime smoke test for RModels bindings.
+// modelsDemo.ms
+// Demo of raylib's 3D model functions.
 //
 // Exercises:
 // 1) GenMeshCube
@@ -23,7 +23,7 @@ end function
 
 run = function
 	rl.SetExitKey 0  // let Esc end the loop below (and its cleanup), not the whole program
-	rl.SetWindowTitle "RModels Smoke"
+	rl.SetWindowTitle "3D Models Demo"
 	rl.SetTargetFPS 60
 
 	mesh = rl.GenMeshCube(2, 2, 2)
@@ -67,7 +67,7 @@ run = function
 	ray.position = v3(-5, 0.6, 0)
 	ray.direction = v3(1, 0, 0)
 
-	print "RModels smoke script started. Press ESC to stop."
+	print "3D models demo started. Press ESC to stop."
 	t = 0
 	lastLoggedSecond = -1
 
@@ -132,7 +132,7 @@ run = function
 
 		rl.EndMode3D
 
-		rl.DrawText("RModels smoke test", 20, 20, 24, rl.YELLOW)
+		rl.DrawText("3D Models Demo", 20, 20, 24, rl.YELLOW)
 		rl.DrawText("ESC: exit", 20, 50, 18, rl.RAYWHITE)
 		rl.DrawText("3D mode + camera APIs active", 20, 70, 16, rl.SKYBLUE)
 		rl.DrawText("CheckCollisionSpheres: " + boolText(hitSpheres), 20, 82, 16, rl.RAYWHITE)
@@ -153,7 +153,7 @@ run = function
 	rl.UnloadModel(model)
 	rl.UnloadShader shader
 	rl.UnloadTexture checkTex
-	print "RModels smoke script finished"
+	print "3D models demo finished"
 end function
 
 if locals == globals then run

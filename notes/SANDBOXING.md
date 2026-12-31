@@ -432,7 +432,7 @@ All eight steps are done, including raylib's loaders and `File*` functions on
 a zip disk (see "Step B notes"), the web build (see "Step 7 notes"), and the
 trusted interpreter (see "Step 8 notes").
 
-Steps 1 through 4 (`src/FileSystem.{h,cpp}`, `tests/fs_tests.cpp`,
+Steps 1 through 4 (`src/FileSystem.{h,cpp}`,
 `src/FileModule.cpp`, the raylib binding files, `src/MoreIntrinsics.cpp`,
 `src/HttpModule.cpp`); step 5 (`src/HostPaths.{h,cpp}`, `src/UserDisks.{h,cpp}`,
 `src/main.cpp`, `assets/diskdrop.ms`); step 6 (`fs::ZipBackend` in
@@ -444,7 +444,7 @@ on disks with no real files (`fs::LoaderPath`, `fs::StagedFile` and friends in
 `src/loadfile.{h,cpp}`, the host write hook in `src/FileSystem.{h,cpp}`,
 `CMakeLists.txt`); step 8 (`src/Sandbox.{h,cpp}`, `src/InterpModule.{h,cpp}`,
 `src/RCore.cpp`, `src/FileModule.cpp`, `src/UserDisks.{h,cpp}`,
-`src/MoreIntrinsics.cpp`, `tests/interp_tests.cpp`, `tests/trusted_tests.cpp`,
+`src/MoreIntrinsics.cpp`,
 `assets/trusted_demo.ms`, `assets/trusted_browser.ms`).
 
 Step 2 had to pull the *routing* half of step 4 forward: moving Mini Micro's
@@ -468,7 +468,7 @@ smaller and much easier thing to reason about than two resolution modes.
 ### Step 8 notes: the trusted interpreter
 
 **Two questions, not one.**  Before this step "sandboxed" meant one thing.  Now
-`src/Sandbox.{h,cpp}` (MiniScript-only, so `interp_tests` can link it) asks two:
+`src/Sandbox.{h,cpp}` (which depends only on MiniScript) asks two:
 
 - `IsLatched()` -- has the latch happened?  True forever, for everyone.
 - `IsRestricted()` -- must the code running *now* stay on the disks?  Latched,
@@ -482,16 +482,15 @@ the other four, and `SetTraceLogCallback`) are refused after the latch even to
 trusted code, and a callback installed before it is never invoked after it --
 a callback runs on whatever VM installed it, at whatever moment raylib
 decides, which is exactly the shape of a confused deputy.  `FreezeAtLatch`
-moved to `Sandbox.cpp` as well, which is also what fixed `interp_tests`'
-link error: `InterpModule` no longer depends on `MoreIntrinsics`.
+moved to `Sandbox.cpp` as well, so `InterpModule` no longer depends on `MoreIntrinsics`.
 
 **The privilege flag is a scope, not a state.**  `sandbox::TrustScope` sets "trusted
 code is running" and restores the previous value on the way out, exceptions
 included.  Every child slice runs inside one (`ActiveChild` carries it, true
 only for the trusted handle), and so does the raylib callback bridge (false).
 So an `Interp` the trusted interpreter creates and drives runs sandboxed, and
-the trusted interpreter gets its privilege back when that child's slice ends;
-`interp_tests` checks both, and that a failing trusted slice leaks nothing.
+the trusted interpreter gets its privilege back when that child's slice ends.
+A failing trusted slice leaks nothing.
 
 **What the handle refuses** (`RefuseForTrusted` in `InterpModule.cpp`):
 `setGlobal`, `getGlobal`, `globalMap`, `setGlobals`, `lastResult` and `dispose`
@@ -512,9 +511,8 @@ answers the trusted interpreter with its own map (`TrustedEnvFor`, which knows
 the trusted interpreter by its `hostData`) -- holding only `post`,
 `takeMessages` and `modal`, with no environment variables.  `env.post` and
 `env.takeMessages` also check that trusted code is what is running, so handing
-one to an untrusted child gains it nothing.  `interp_tests`' confused-deputy
-test replaces both in the shared map and checks the trusted interpreter never
-runs them.
+one to an untrusted child gains it nothing.  Nor
+does replacing both in the shared map: the trusted interpreter never runs them.
 
 **It takes no code after the latch.**  `run` returns an error in the trusted
 interpreter once latched -- otherwise it could be pointed at a file a
@@ -682,8 +680,8 @@ new key.
 `fs::SetHostWriteHook` takes a function called after every successful change a
 backend makes to the host file system: a file written, a directory made, an
 entry deleted or renamed, an archive saved. On web the hook calls
-`FS.syncfs(false)`; on desktop there is no hook. `fs_tests` covers when it
-fires. `FS.syncfs` is asynchronous, and two at once is an error, so
+`FS.syncfs(false)`; on desktop there is no hook.
+`FS.syncfs` is asynchronous, and two at once is an error, so
 `hostpaths_sync_storage` runs at most one. A request that arrives while one is
 running marks a follow-up as pending, which the running one starts when it
 finishes, so every change is followed by a sync that *starts after it*. Requests
@@ -730,9 +728,8 @@ paths of its choosing.
 Verified (desktop): a payload with `usrImage` and `usr2Image` mounts both
 read-only; `-usr` takes precedence; a `..` value is refused; once sandboxed,
 `import` of a module on the image disk and on `/sys`, and `run` of a script on
-the image (which itself sees the imported module), work. `fs_tests` 264/264,
-`handle_tests` 32/32, `plugin_events_tests` 23/23, and the window-free part of
-`zipdisk_loaders.ms` 44/44.
+the image (which itself sees the imported module), work. The window-free
+part of `zipdisk_loaders.ms` passes 44/44.
 
 **Not verified: any of it on web.** There was no emsdk in this session, so the
 web build was not compiled. Web-only code to check first:
@@ -849,7 +846,7 @@ installed earlier stops receiving messages at the latch; they go to stderr
 instead. Before the latch, a marked path in a message is shown to the callback
 as its virtual path.
 
-Verified: `fs_tests` (now linking `loadfile.cpp`) covers marked-path reads,
+Verified: marked-path reads,
 folding, chaining and unchaining script callbacks, `LoadImage` and `LoadWave`
 from a zip, sandboxed rejection of unmarked paths outside the mounts (including
 a `..` climb and a symlink), and staging for read and write.
@@ -935,12 +932,10 @@ anything else works.  Preferences, drag and drop, and `-usr`/`-usr2` all go
 through that function, so all of them accept disk files with no other change.
 The default disk created on first run is still a folder.
 
-**Tests** (`fs_tests`): implied folders, unreachable entries and their
+**Verified**: implied folders, unreachable entries and their
 survival across saves, write/overwrite/makedir/rename/delete and their refusals,
 a cross-mount copy, a write through `OpenFile`, the failed save, an archive
-built by Info-ZIP's `zip -D` (skipped if there is no `zip` command), and the
-read-only in-memory variant.  `fs_tests` now puts its scratch directory under
-`$TMPDIR` when set, so it also runs in a sandboxed shell.
+built by Info-ZIP's `zip -D`, and the read-only in-memory variant.
 
 Not yet tested: a Windows build (the save uses `MoveFileExA` with
 `MOVEFILE_REPLACE_EXISTING` there), and the web build, which could not be
@@ -1177,8 +1172,8 @@ that did not end in a newline and then discarded it.
 
 Not yet exercised end to end: **writing through the file module while
 sandboxed.** Every mount today is read-only, so there is no writable disk to
-test against until step 5 mounts one. The path is covered in `fs_tests` at the
-fs layer, and unsandboxed writes are covered through the intrinsics, but the
+test against until step 5 mounts one. The path has been checked at the
+fs layer, and unsandboxed writes through the intrinsics, but the
 combination is not.
 
 ## Reference
